@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="zh-CN" dir="ltr" class="blog-wrapper blog-post-page plugin-blog plugin-id-default" data-has-hydrated="false">
+<head>
+<meta charset="UTF-8">
+<meta name="generator" content="Docusaurus v3.10.0">
+<title data-rh="true">Redis in Production — A Deep Dive for Redis 8: Cluster Internals, Hot Keys, Big Keys, and Designing for Failure | WhereQ</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" property="og:image" content="https://whereq.github.io/zh-CN/img/whereq-com.png"><meta data-rh="true" name="twitter:image" content="https://whereq.github.io/zh-CN/img/whereq-com.png"><meta data-rh="true" property="og:url" content="https://whereq.github.io/zh-CN/blog/Redis-Production-Deep-Dive"><meta data-rh="true" property="og:locale" content="zh_CN"><meta data-rh="true" property="og:locale:alternate" content="en"><meta data-rh="true" name="docusaurus_locale" content="zh-CN"><meta data-rh="true" name="docusaurus_tag" content="default"><meta data-rh="true" name="docsearch:language" content="zh-CN"><meta data-rh="true" name="docsearch:docusaurus_tag" content="default"><meta data-rh="true" name="keywords" content="engineering, distributed systems, kubernetes, java, spring, react, ai, ml"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:title" content="Redis in Production — A Deep Dive for Redis 8: Cluster Internals, Hot Keys, Big Keys, and Designing for Failure | WhereQ"><meta data-rh="true" name="description" content="Most outages blamed on Redis are not Redis failing. They are a single hot key"><meta data-rh="true" property="og:description" content="Most outages blamed on Redis are not Redis failing. They are a single hot key"><meta data-rh="true" property="og:type" content="article"><meta data-rh="true" property="article:published_time" content="2026-11-30T00:00:00.000Z"><meta data-rh="true" property="article:author" content="/about"><meta data-rh="true" property="article:tag" content="redis,redis-cluster,caching,distributed-systems,hot-keys,big-keys,backend,production,deep-dive"><link data-rh="true" rel="icon" href="/zh-CN/img/favicon-32x32.png"><link data-rh="true" rel="canonical" href="https://whereq.github.io/zh-CN/blog/Redis-Production-Deep-Dive"><link data-rh="true" rel="alternate" href="https://whereq.github.io/blog/Redis-Production-Deep-Dive" hreflang="en"><link data-rh="true" rel="alternate" href="https://whereq.github.io/zh-CN/blog/Redis-Production-Deep-Dive" hreflang="zh-CN"><link data-rh="true" rel="alternate" href="https://whereq.github.io/blog/Redis-Production-Deep-Dive" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","@id":"https://whereq.github.io/zh-CN/blog/Redis-Production-Deep-Dive","mainEntityOfPage":"https://whereq.github.io/zh-CN/blog/Redis-Production-Deep-Dive","url":"https://whereq.github.io/zh-CN/blog/Redis-Production-Deep-Dive","headline":"Redis in Production — A Deep Dive for Redis 8: Cluster Internals, Hot Keys, Big Keys, and Designing for Failure","name":"Redis in Production — A Deep Dive for Redis 8: Cluster Internals, Hot Keys, Big Keys, and Designing for Failure","description":"Most outages blamed on Redis are not Redis failing. They are a single hot key","datePublished":"2026-11-30T00:00:00.000Z","author":{"@type":"Person","name":"Dazhi Zhang (Tony)","url":"/about"},"keywords":[],"isPartOf":{"@type":"Blog","@id":"https://whereq.github.io/zh-CN/blog","name":"Blog"}}</script><link rel="alternate" type="application/rss+xml" href="/zh-CN/blog/rss.xml" title="WhereQ RSS Feed">
+<link rel="alternate" type="application/atom+xml" href="/zh-CN/blog/atom.xml" title="WhereQ Atom Feed">
+
+
+
+
+
+
+
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.13.24/dist/katex.min.css" integrity="sha384-odtC+0UGzzFL/6PNoE8rX/SPcQDXBJ+uRepguP4QkPCm2LBxH3FA3y+fKSiJ+AmM" crossorigin="anonymous"><link rel="stylesheet" href="/zh-CN/assets/css/styles.2c350096.css">
+<script src="/zh-CN/assets/js/runtime~main.6e17a503.js" defer="defer"></script>
+<script src="/zh-CN/assets/js/main.308a0ffa.js" defer="defer"></script>
+</head>
+<body>
+<svg style="display: none;"><defs>
+<symbol id="theme-svg-external-link" viewBox="0 0 24 24"><path fill="currentColor" d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></symbol>
+</defs></svg>
+<script>!function(){var t=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();document.documentElement.setAttribute("data-theme",t||"dark"),document.documentElement.setAttribute("data-theme-choice",t||"dark")}(),function(){try{const c=new URLSearchParams(window.location.search).entries();for(var[t,e]of c)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script><div id="__docusaurus"><link rel="preload" as="image" href="/zh-CN/img/whereq-logo.png"><link rel="preload" as="image" href="/img/redis/data-structures.svg"><link rel="preload" as="image" href="/img/redis/cluster-topology.svg"><link rel="preload" as="image" href="/img/redis/key-routing.svg"><link rel="preload" as="image" href="/img/redis/hash-tags.svg"><link rel="preload" as="image" href="/img/redis/cache-aside.svg"><link rel="preload" as="image" href="/img/redis/cache-failure-modes.svg"><link rel="preload" as="image" href="/img/redis/hot-key.svg"><link rel="preload" as="image" href="/img/redis/big-key.svg"><link rel="preload" as="image" href="/img/redis/persistence.svg"><link rel="preload" as="image" href="/img/redis/replication-failover.svg"><link rel="preload" as="image" href="/img/redis/distributed-lock.svg"><link rel="preload" as="image" href="/img/redis/rate-limiting.svg"><link rel="preload" as="image" href="/img/redis/k8s-memory.svg"><div role="region" aria-label="跳到主要内容"><a class="skipToContent_fXgn" href="#__docusaurus_skipToContent_fallback">跳到主要内容</a></div><nav aria-label="主导航" class="theme-layout-navbar navbar navbar--fixed-top navbar--dark"><div class="navbar__inner"><div class="theme-layout-navbar-left navbar__items"><button aria-label="切换导航栏" aria-expanded="false" class="navbar__toggle clean-btn" type="button"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-miterlimit="10" stroke-width="2" d="M4 7h22M4 15h22M4 23h22"></path></svg></button><a class="navbar__brand" href="/zh-CN/"><div class="navbar__logo"><img src="/zh-CN/img/whereq-logo.png" alt="WhereQ Logo" class="themedComponent_mlkZ themedComponent--light_NVdE"><img src="/zh-CN/img/whereq-logo.png" alt="WhereQ Logo" class="themedComponent_mlkZ themedComponent--dark_xIcU"></div><b class="navbar__title text--truncate">WhereQ</b></a><a class="navbar__item navbar__link" href="/zh-CN/docs/intro">Docs</a><a class="navbar__item navbar__link" href="/zh-CN/atlas">Atlas</a><a href="https://pclegends.games" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">DOS Games<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><a aria-current="page" class="navbar__item navbar__link navbar__link--active" href="/zh-CN/blog">Blog</a><a class="navbar__item navbar__link" href="/zh-CN/blog/tags">Tags</a><a class="navbar__item navbar__link" href="/zh-CN/blog/archive">Archive</a><a class="navbar__item navbar__link" href="/zh-CN/about">About</a><a class="navbar__item navbar__link" href="/zh-CN/articles">Articles</a><a class="navbar__item navbar__link" href="/zh-CN/news">News</a></div><div class="theme-layout-navbar-right navbar__items navbar__items--right"><div class="navbar__item dropdown dropdown--hoverable dropdown--right"><a href="#" aria-haspopup="true" aria-expanded="false" role="button" class="navbar__link"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" class="iconLanguage_nlXk"><path fill="currentColor" d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"></path></svg>中文</a><ul class="dropdown__menu"><li><a href="/blog/Redis-Production-Deep-Dive" target="_self" rel="noopener noreferrer" class="dropdown__link" lang="en">English</a></li><li><a href="/zh-CN/blog/Redis-Production-Deep-Dive" target="_self" rel="noopener noreferrer" class="dropdown__link dropdown__link--active" lang="zh-CN">中文</a></li></ul></div><a href="https://github.com/whereq" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link header-github-link" aria-label="GitHub repository"></a><div class="toggle_vylO colorModeToggle_DEke"><button class="clean-btn toggleButton_gllP toggleButtonDisabled_aARS darkNavbarColorModeToggle_X3D1" type="button" disabled="" title="system mode" aria-label="切换浅色/暗黑模式（当前为system mode）"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP lightToggleIcon_pyhR"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP darkToggleIcon_wfgR"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP systemToggleIcon_QzmC"><path fill="currentColor" d="m12 21c4.971 0 9-4.029 9-9s-4.029-9-9-9-9 4.029-9 9 4.029 9 9 9zm4.95-13.95c1.313 1.313 2.05 3.093 2.05 4.95s-0.738 3.637-2.05 4.95c-1.313 1.313-3.093 2.05-4.95 2.05v-14c1.857 0 3.637 0.737 4.95 2.05z"></path></svg></button></div><div class="navbarSearchContainer_Bca1"><div class="navbar__search searchBarContainer_NW3z" dir="ltr"><input placeholder="搜索" aria-label="Search" class="navbar__search-input searchInput_YFbd" value=""><div class="loadingRing_RJI3 searchBarLoadingRing_YnHq"><div></div><div></div><div></div><div></div></div></div></div></div></div><div role="presentation" class="navbar-sidebar__backdrop"></div></nav><div id="__docusaurus_skipToContent_fallback" class="theme-layout-main main-wrapper mainWrapper_z2l0"><div class="container margin-vert--lg"><div class="row"><aside class="col col--3"><nav class="sidebar_re4s thin-scrollbar" aria-label="最近博文导航"><div class="sidebarItemTitle_pO2u margin-bottom--md">Recent Posts</div><div role="group"><h3 class="yearGroupHeading_rMGB">2026</h3><ul class="sidebarItemList_Yudw clean-list"><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Redis-Production-Deep-Dive-CN">Redis 生产实战 —— 面向 Redis 8 的深度指南：集群内幕、热键、大键，以及为故障而设计</a></li><li class="sidebarItem__DBe"><a aria-current="page" class="sidebarItemLink_mo7H sidebarItemLinkActive_I1ZP" href="/zh-CN/blog/Redis-Production-Deep-Dive">Redis in Production — A Deep Dive for Redis 8: Cluster Internals, Hot Keys, Big Keys, and Designing for Failure</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Responsible-AI-A-Practical-Guide-CN">负责任的 AI，落到实处 —— 狭义、生成式、智能体，以及如影随形的风险</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Responsible-AI-A-Practical-Guide">Responsible AI, in Practice — Narrow, Generative, Agentic, and the Risk That Rides With Them</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.21-CN">WhereQ-DOSBox 1.0.0.21：终于放得下的顶栏</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.21">WhereQ-DOSBox 1.0.0.21: the top bar that finally fits</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.22-CN">WhereQ-DOSBox 1.0.0.22：一个字母，和 ESC 的真相</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.22">WhereQ-DOSBox 1.0.0.22: one letter, and the truth about ESC</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.20-CN">WhereQ-DOSBox 1.0.0.20：手柄上的存档键</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.20">WhereQ-DOSBox 1.0.0.20: the save button on the gamepad</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.18-CN">WhereQ-DOSBox 1.0.0.18：你早就有的那把键盘</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.18">WhereQ-DOSBox 1.0.0.18: the keyboard you already own</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-com-Why-I-Built-It-CN">我为什么做 WhereQ.com —— 每个地方都有故事</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-com-Why-I-Built-It">Why I Built WhereQ.com — every place has a story</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-CA-React-Demo-CN">whereq.ca：@whereq/react 的实时演示，在你的浏览器里跑起来</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-CA-React-Demo">whereq.ca: the @whereq/react demo, live in your browser</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.15-CN">WhereQ-DOSBox 1.0.0.15：给拇指一个掌机</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.15">WhereQ-DOSBox 1.0.0.15: a console-style gamepad for your thumb</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-CN">WhereQ-DOSBox：装进口袋的 DOS 机器</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox">WhereQ-DOSBox: a DOS machine in your pocket</a></li></ul></div></nav></aside><main class="col col--7"><article class=""><header><h1 class="title_f1Hy">Redis in Production — A Deep Dive for Redis 8: Cluster Internals, Hot Keys, Big Keys, and Designing for Failure</h1><div class="container_mt6G margin-vert--md"><time datetime="2026-11-30T00:00:00.000Z">2026年11月30日</time> · <!-- -->阅读需 20 分钟</div><div class="margin-top--md margin-bottom--sm row"><div class="col col--12 authorCol_Hf19"><div class="avatar margin-bottom--sm"><div class="avatar__intro authorDetails_lV9A"><div class="avatar__name"><a href="/zh-CN/about"><span class="authorName_yefp" translate="no">Dazhi Zhang (Tony)</span></a></div><div class="authorSocials_rSDt"></div></div></div></div></div></header><div id="__blog-post-container" class="markdown"><p>Most outages blamed on Redis are not Redis failing. They are a single hot key
+pinned to one primary, a 20-million-field hash that stalls a fork, a cache
+stampede that drowns the database behind it, or a <code>maxmemory</code> set equal to the
+container limit. Redis is fast and forgiving right up until the moment your
+<em>key design</em> meets production traffic — and then the details decide everything.</p>
+<p>This is a deep dive written against the <strong>latest stable Redis — 8.12</strong>, released
+22 November 2026 in the Redis 8 line. It walks the whole surface: the cluster
+model, data structures, caching patterns, the two failure modes that hurt most
+(hot keys and big keys), persistence, replication and failover, distributed
+locks, rate limiting, and how to keep the whole thing alive under Kubernetes.
+Every diagram is the load-bearing part; the prose connects them.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="what-redis-8-actually-is-and-why-the-license-matters-in-prod">What &quot;Redis 8&quot; actually is (and why the license matters in prod)<a href="#what-redis-8-actually-is-and-why-the-license-matters-in-prod" class="hash-link" aria-label="What &quot;Redis 8&quot; actually is (and why the license matters in prod)的直接链接" title="What &quot;Redis 8&quot; actually is (and why the license matters in prod)的直接链接" translate="no">​</a></h2>
+<p>Before the internals, three facts about the current release that change
+production decisions:</p>
+<ul>
+<li class=""><strong>Redis is open source again — under AGPLv3.</strong> Redis 8.0 (GA May 2025)
+added the OSI-approved <strong>AGPLv3</strong> alongside the source-available RSALv2 and
+SSPLv1, so the core is tri-licensed. If AGPL&#x27;s network-copyleft terms don&#x27;t
+fit your deployment, the <strong><a href="https://valkey.io/" target="_blank" rel="noopener noreferrer" class="">Valkey</a></strong> fork — the Linux
+Foundation&#x27;s BSD-licensed continuation of Redis 7.2.4 — is the drop-in that
+most clouds now offer. Pick deliberately; this is a legal decision, not just
+a technical one.</li>
+<li class=""><strong>Redis Stack is now the core.</strong> Redis 8 folded the former modules into the
+open-source server as one distribution: <strong>JSON</strong>, <strong>Time Series</strong>, the five
+<strong>probabilistic</strong> structures (Bloom, Cuckoo, Count-Min Sketch, Top-K,
+t-digest), and the <strong>query engine</strong> (secondary indexing, full-text, vector
+search). No separate install.</li>
+<li class=""><strong>Vector Sets are native.</strong> Redis 8 introduced a new data type for AI
+workloads — approximate nearest-neighbour search over embeddings using HNSW —
+so Redis is now a legitimate vector store for RAG, not just a cache in front
+of one.</li>
+</ul>
+<p>Versions and dates here are checked against
+<a href="https://redis.io/docs/latest/" target="_blank" rel="noopener noreferrer" class="">redis.io</a> and the project&#x27;s release history;
+treat <code>8.12</code> as &quot;current at time of writing&quot; and confirm against your
+distribution.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-mental-model">The mental model<a href="#the-mental-model" class="hash-link" aria-label="The mental model的直接链接" title="The mental model的直接链接" translate="no">​</a></h2>
+<p>Redis is an <strong>in-memory data structure server</strong>. The interview-killing insight —
+and the production one — is that it is <em>not</em> a string cache with a network
+hop. Commands execute right next to native structures (hashes, sorted sets,
+streams), and most individual commands are <strong>atomic</strong> server-side.</p>
+<p>And please retire &quot;Redis is fast because it&#x27;s single-threaded.&quot; It is fast
+because the working set is resident in memory, the structures are efficient,
+the protocol is cheap, and core operations are serialized so they need no
+locks. Modern Redis uses <strong>I/O threading and background work</strong> for plenty of
+tasks; single-threaded command execution is one ingredient, not the headline.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="pick-the-structure-not-just-a-cache">Pick the structure, not just &quot;a cache&quot;<a href="#pick-the-structure-not-just-a-cache" class="hash-link" aria-label="Pick the structure, not just &quot;a cache&quot;的直接链接" title="Pick the structure, not just &quot;a cache&quot;的直接链接" translate="no">​</a></h3>
+<p>Reaching for <code>SET</code>/<code>GET</code> on serialized JSON when you mean a hash, a sorted set,
+or a stream is the most common way to leave performance on the table. The value
+type <em>is</em> the design.</p>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/data-structures.svg" alt="Redis value types and their best-fit scenarios, including the structures added to the core in Redis 8: Vector Sets, JSON, Time Series, and the probabilistic family." width="100%"></figure>
+<table><thead><tr><th>Need</th><th>Structure</th></tr></thead><tbody><tr><td>Simple cache, counter, serialized blob</td><td><strong>String</strong> (<code>SET</code>/<code>GET</code>/<code>INCR</code>)</td></tr><tr><td>Object with independently-changing fields, session, cart</td><td><strong>Hash</strong></td></tr><tr><td>FIFO/LIFO queue, recent items</td><td><strong>List</strong></td></tr><tr><td>Unique membership, tags, dedupe</td><td><strong>Set</strong></td></tr><tr><td>Leaderboard, priority/delayed work, sliding window</td><td><strong>Sorted Set</strong></td></tr><tr><td>Durable event log with ack &amp; replay</td><td><strong>Stream</strong> + consumer groups</td></tr><tr><td>Transient broadcast (subscribers may miss)</td><td><strong>Pub/Sub</strong></td></tr><tr><td>Approximate unique counts at scale</td><td><strong>HyperLogLog</strong></td></tr><tr><td>Boolean state over numeric IDs (DAU)</td><td><strong>Bitmap</strong></td></tr><tr><td>Nearby things</td><td><strong>Geospatial</strong></td></tr><tr><td>Similarity search / RAG</td><td><strong>Vector Set</strong> (Redis 8)</td></tr></tbody></table>
+<p>A quick tell: <code>INCR</code> is not just convenient, it&#x27;s <em>correct</em> — it removes the
+client-side read-modify-write race you&#x27;d get from <code>GET</code> then <code>SET</code>.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-cluster-model-nodes-shards-slots-primaries-replicas">The cluster model: nodes, shards, slots, primaries, replicas<a href="#the-cluster-model-nodes-shards-slots-primaries-replicas" class="hash-link" aria-label="The cluster model: nodes, shards, slots, primaries, replicas的直接链接" title="The cluster model: nodes, shards, slots, primaries, replicas的直接链接" translate="no">​</a></h2>
+<p>The vocabulary trips people up because several words point at nearly the same
+thing. The distinctions matter the moment you shard.</p>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/cluster-topology.svg" alt="A Redis Cluster with 16,384 hash slots split across three shards, each a primary plus its replicas — three primaries, five replicas, eight nodes total. Horizontal is sharding and scale-out; vertical is replication and HA." width="100%"></figure>
+<ul>
+<li class=""><strong>Node</strong> — one Redis process. A primary is a node; <em>every replica is also its
+own node.</em> A primary plus its replicas is <strong>not</strong> one node.</li>
+<li class=""><strong>Shard</strong> — the data for all slots owned by one primary, plus that primary&#x27;s
+replicas (its replication group).</li>
+<li class=""><strong>Slot (hash slot)</strong> — one of <strong>16,384</strong> routing buckets, numbered 0–16383.
+A slot is <em>not</em> a hashed key; many keys map into one slot by design.</li>
+<li class=""><strong>Primary</strong> — the writable owner of a set of slots (older docs say <em>master</em>).</li>
+<li class=""><strong>Replica</strong> — a separate node copying one primary, for HA/failover and
+sometimes reads. A replica is <strong>not</strong> another shard.</li>
+</ul>
+<p>The shorthand worth memorizing: <strong>horizontal = sharding (scale/throughput),
+vertical = replication (availability).</strong> Sharding splits <em>different</em> data across
+primaries; replication copies the <em>same</em> data. Confusing the two is the root of
+most bad Redis designs.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="how-a-key-finds-its-home">How a key finds its home<a href="#how-a-key-finds-its-home" class="hash-link" aria-label="How a key finds its home的直接链接" title="How a key finds its home的直接链接" translate="no">​</a></h3>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/key-routing.svg" alt="A key name is hashed with CRC16 modulo 16384 to a slot, which one primary owns; many keys share a slot. With a hash tag, only the braced substring is hashed, so user:{100}:profile, :orders and :sessions all land on the same slot and primary." width="100%"></figure>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">key -&gt; CRC16(key) mod 16384 -&gt; slot 0..16383 -&gt; primary that owns the slot</span><br></div></code></pre></div></div>
+<p>A cluster-aware client learns this routing and talks straight to the owner. The
+slot is a bucket, not the key — there are vastly more possible keys than 16,384
+slots, so collisions into one slot are expected and fine.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="hash-tags---the-sharpest-tool-and-the-easiest-footgun">Hash tags <code>{...}</code> — the sharpest tool, and the easiest footgun<a href="#hash-tags---the-sharpest-tool-and-the-easiest-footgun" class="hash-link" aria-label="hash-tags---the-sharpest-tool-and-the-easiest-footgun的直接链接" title="hash-tags---the-sharpest-tool-and-the-easiest-footgun的直接链接" translate="no">​</a></h3>
+<p>By default the whole key name is hashed. If the key contains a valid hash tag,
+<strong>only the substring inside the braces</strong> is hashed. That lets you deliberately
+colocate related keys onto the same slot — which you <em>need</em>, because most
+multi-key operations in a cluster require their keys to live in one slot.</p>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/hash-tags.svg" alt="Three hash-tag cases: good colocation where different entity IDs distribute; an over-broad tag that collapses every key onto one slot; and a tenant hotspot fixed by sub-sharding {BIGBANK} into {BIGBANK:00} through {BIGBANK:63}." width="100%"></figure>
+<p>The rule is simple to state and easy to violate: <strong>things that must operate
+together may share a tag; things that must scale independently must not.</strong></p>
+<ul>
+<li class=""><strong>Good:</strong> <code>order:{123}:header</code>, <code>order:{123}:items</code>, <code>order:{123}:payment</code>
+share tag <code>123</code> and colocate — but <code>order:{124}:…</code> lands elsewhere, so
+<em>different orders distribute</em>.</li>
+<li class=""><strong>Bad:</strong> <code>{myapp}:user:1</code>, <code>{myapp}:user:2</code>, <code>{myapp}:order:1</code> all hash on
+<code>myapp</code> → one slot, one primary. A 100-node cluster can&#x27;t spread them; the
+tag, not the cluster size, decides.</li>
+<li class=""><strong>Tenant hotspot:</strong> if every key is <code>customer:{BIGBANK}:…</code>, that whole tenant
+is one slot. If semantics allow, <strong>sub-shard</strong> it: <code>{BIGBANK:00}</code> …
+<code>{BIGBANK:63}</code>, bucketed by <code>hash(userId) % 64</code>. You trade natural
+colocation across the tenant for distribution — usually the right trade.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="ttl-expiration-and-eviction--three-different-things">TTL, expiration, and eviction — three different things<a href="#ttl-expiration-and-eviction--three-different-things" class="hash-link" aria-label="TTL, expiration, and eviction — three different things的直接链接" title="TTL, expiration, and eviction — three different things的直接链接" translate="no">​</a></h2>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">SET session:abc &quot;...&quot; EX 1800      # 30-minute lifetime</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">TTL session:abc                    # how long is left</span><br></div></code></pre></div></div>
+<ul>
+<li class=""><strong>TTL</strong> is an application-chosen lifetime.</li>
+<li class=""><strong>Expiration</strong> is a key becoming invalid <em>because its TTL ended</em>.</li>
+<li class=""><strong>Eviction</strong> is different: Redis removes a key under memory pressure once
+<code>maxmemory</code> is reached and the eviction policy picks a victim.</li>
+</ul>
+<p>Policies span <code>noeviction</code>, LRU-style, LFU-style, TTL-sensitive, and random —
+some over all keys, some only over keys with a TTL. A pure cache tolerates
+eviction happily; a Redis holding correctness-critical state (sessions, locks,
+queues) does <strong>not</strong> — choose <code>noeviction</code> plus capacity planning there, and
+know which role each deployment plays.</p>
+<p>Set TTLs from <em>acceptable staleness</em>, not a universal number — and <strong>add
+jitter</strong> when many keys would otherwise expire together (that&#x27;s avalanche
+prevention, below).</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="atomicity-single-commands-transactions-lua-pipelining">Atomicity: single commands, transactions, Lua, pipelining<a href="#atomicity-single-commands-transactions-lua-pipelining" class="hash-link" aria-label="Atomicity: single commands, transactions, Lua, pipelining的直接链接" title="Atomicity: single commands, transactions, Lua, pipelining的直接链接" translate="no">​</a></h2>
+<p>Individual commands are atomic. <strong>Multi-command business workflows are not</strong>,
+unless you make them so.</p>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain"># Unsafe: a classic check-then-act race</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">GET inventory            # client reads 1</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain"># ... another client does the same ...</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">DECR inventory           # both decrement -&gt; oversell</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain" style="display:inline-block"></span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain"># Safer: one atomic primitive, or a short server-side script</span><br></div></code></pre></div></div>
+<ul>
+<li class=""><strong><code>MULTI</code>/<code>EXEC</code> with <code>WATCH</code></strong> gives <em>optimistic</em> concurrency: watch a key,
+and if it changed before <code>EXEC</code>, the transaction aborts and you retry. Do
+<strong>not</strong> describe Redis transactions as relational transactions — there is no
+rollback-on-error in the SQL sense; semantics differ.</li>
+<li class=""><strong>Lua scripts / functions</strong> run atomically server-side — ideal for
+conditional compound logic: rate limiting, ownership-checked lock release,
+inventory reservation. Keep them <strong>short and bounded</strong>; a long script blocks
+everything else, because command execution is serialized.</li>
+<li class=""><strong>Pipelining</strong> batches commands to cut network round-trips. <strong>Pipeline ≠
+transaction ≠ atomicity</strong> — it&#x27;s purely a throughput optimization.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="caching-patterns-and-the-failure-modes-that-hurt">Caching patterns and the failure modes that hurt<a href="#caching-patterns-and-the-failure-modes-that-hurt" class="hash-link" aria-label="Caching patterns and the failure modes that hurt的直接链接" title="Caching patterns and the failure modes that hurt的直接链接" translate="no">​</a></h2>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="cache-aside-done-right">Cache-aside, done right<a href="#cache-aside-done-right" class="hash-link" aria-label="Cache-aside, done right的直接链接" title="Cache-aside, done right的直接链接" translate="no">​</a></h3>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/cache-aside.svg" alt="Cache-aside read path (GET; on miss read DB, SET with TTL, return) and write path (update the database first, then invalidate the cache key)." width="100%"></figure>
+<p>The database is the source of truth; Redis is a fast copy. On the write path,
+<strong>update the database first, then invalidate the cache.</strong> Deleting the cache
+<em>first</em> opens a window where a concurrent reader repopulates the <strong>old</strong> value
+before the DB write lands. And always keep a TTL as a backstop, so a missed
+invalidation self-heals instead of serving stale data forever.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-three-classic-failure-modes">The three classic failure modes<a href="#the-three-classic-failure-modes" class="hash-link" aria-label="The three classic failure modes的直接链接" title="The three classic failure modes的直接链接" translate="no">​</a></h3>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/cache-failure-modes.svg" alt="Stampede, avalanche, and penetration, each with mitigations, plus the hit-ratio math showing a 99 percent vs 90 percent hit rate is a 10x difference in database traffic." width="100%"></figure>
+<ul>
+<li class=""><strong>Stampede / thundering herd</strong> — many requests miss the <em>same</em> freshly-expired
+hot key and hit the DB together. Mitigate with <strong>single-flight / request
+coalescing</strong>, <strong>stale-while-revalidate</strong>, <strong>logical (early) expiry</strong>, and
+<strong>TTL jitter</strong>.</li>
+<li class=""><strong>Avalanche</strong> — a large <em>population</em> of keys expires at the same instant and
+floods the backing store. Mitigate with <strong>jittered/staggered TTLs</strong>,
+<strong>warm-up</strong>, <strong>serving stale on failure</strong>, and <strong>circuit breakers</strong>.</li>
+<li class=""><strong>Penetration</strong> — requests for data that <em>doesn&#x27;t exist</em> miss both Redis and
+the DB, every time. Mitigate with <strong>short negative caching</strong> (cache the
+&quot;not found&quot;) and a <strong>Bloom filter</strong> in front (false positives are acceptable;
+it won&#x27;t produce false negatives).</li>
+</ul>
+<p>And the number that reframes all three — <strong>hit ratio is leverage</strong>. At 100,000
+RPS, a 99% hit rate sends ~1,000 req/s to the database; 90% sends ~10,000. A
+9-point drop is <strong>10× the miss traffic</strong>. The database, not Redis, is almost
+always what falls over.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="hot-keys--excessive-traffic-to-one-key">Hot keys — excessive <em>traffic</em> to one key<a href="#hot-keys--excessive-traffic-to-one-key" class="hash-link" aria-label="hot-keys--excessive-traffic-to-one-key的直接链接" title="hot-keys--excessive-traffic-to-one-key的直接链接" translate="no">​</a></h2>
+<p>This is the one balanced-slot-count can&#x27;t save you from. A key maps to one slot
+and therefore <strong>one primary</strong>. Adding unrelated shards does nothing for a single
+hot key; you can have a perfectly even slot distribution and still saturate one
+primary while the others idle.</p>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/hot-key.svg" alt="Hot key problem — one key to one slot to one saturated primary while others idle — and five mitigations: L1 local cache, read replicas, replicating into N physical keys, request coalescing, and bucketed/sharded counters." width="100%"></figure>
+<p>The toolbox, roughly in order of reach for:</p>
+<ol>
+<li class=""><strong>L1 / local application cache</strong> for read-mostly data. Even a few-second
+local TTL removes enormous Redis traffic — at the cost of added staleness.</li>
+<li class=""><strong>Read replicas</strong>, where your client supports it and replication-lag
+staleness is acceptable.</li>
+<li class=""><strong>Replicate the hot value into N physical keys</strong> (<code>hot:product:123:0..N</code>) and
+spread reads across them — different keys, different slots, different
+primaries. Read-heavy only: every write now has to touch every copy.</li>
+<li class=""><strong>Request coalescing (single-flight)</strong> so one miss refreshes the value while
+concurrent callers wait or take a stale read.</li>
+<li class=""><strong>Bucketed / sharded counters</strong> for hot <em>writes</em>: split <code>INCR</code> across
+<code>cnt:{0}</code>…<code>cnt:{N}</code> and <code>SUM</code> on read, when you don&#x27;t need the exact
+instantaneous single-key value.</li>
+</ol>
+<blockquote>
+<p><strong>Senior nuance:</strong> a perfectly balanced slot count can still produce an
+unbalanced cluster if hot keys concentrate traffic on one primary. Balance
+slots <em>and</em> watch per-shard traffic.</p>
+</blockquote>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="big-keys--excessive-data-in-one-key">Big keys — excessive <em>data</em> in one key<a href="#big-keys--excessive-data-in-one-key" class="hash-link" aria-label="big-keys--excessive-data-in-one-key的直接链接" title="big-keys--excessive-data-in-one-key的直接链接" translate="no">​</a></h2>
+<p>A big key is a single object carrying too much: a huge String, a Hash with
+millions of fields, enormous Sets/ZSets/Lists, or a Stream that never gets
+trimmed. (A long key <em>name</em> is not a big key — that&#x27;s a myth.)</p>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/big-key.svg" alt="Big key problem and fixes: hash partitioning sessions into sessions:{00}..{63}, temporal partitioning events by date, and operational hygiene — UNLINK over DEL, SCAN over KEYS." width="100%"></figure>
+<p>Why it hurts, everywhere at once: large network transfers, serialization cost,
+slow deletion, replication cost, persistence/fork pressure, resharding
+difficulty, CPU latency, and memory fragmentation. And the structural catch:
+<strong>Redis Cluster shards keys, not the members inside one key.</strong> So you partition
+at the application level.</p>
+<ul>
+<li class=""><strong>Hash partitioning.</strong> Instead of <code>sessions</code> as one Hash with 20M fields on
+one slot, split into <code>sessions:{00}</code> … <code>sessions:{63}</code> with
+<code>bucket = hash(userId) % 64</code>. Sixty-four smaller objects spread across
+primaries, and every pain point above shrinks.</li>
+<li class=""><strong>Temporal partitioning</strong> is perfect for logs/events: <code>events:2026:11:28</code>,
+<code>events:2026:11:29</code>, … — smaller objects, trivial expiry and archival.
+<strong>Avoid a constant hash tag</strong> like <code>events:{2026}:11:28</code> when the goal is
+distribution; that deliberately forces every day onto one slot, recreating
+the hot-slot problem.</li>
+<li class=""><strong>Operational hygiene.</strong> Prefer <strong><code>UNLINK</code></strong> (async reclaim) over <strong><code>DEL</code></strong>
+(synchronous, can stall) for large values. For discovery, use incremental
+<strong><code>SCAN</code></strong> — never routine <strong><code>KEYS *</code></strong> in production — and remember
+<code>SCAN COUNT</code> is a hint, not an exact count. Find offenders with
+<code>MEMORY USAGE key</code> and <code>redis-cli --bigkeys</code> / <code>--memkeys</code>.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="streams-vs-pubsub-and-the-exactly-once-trap">Streams vs Pub/Sub, and the exactly-once trap<a href="#streams-vs-pubsub-and-the-exactly-once-trap" class="hash-link" aria-label="Streams vs Pub/Sub, and the exactly-once trap的直接链接" title="Streams vs Pub/Sub, and the exactly-once trap的直接链接" translate="no">​</a></h2>
+<p><strong>Pub/Sub</strong> is transient — an offline subscriber simply misses messages; there&#x27;s
+no history or ack. <strong>Streams</strong> are the durable choice: event history, consumer
+groups, acknowledgements, pending-message tracking, and reprocessing.</p>
+<p>But do not claim a Stream consumer gives you <strong>exactly-once business effects</strong>.
+The canonical failure: a worker charges a card, then crashes <em>before</em> it <code>XACK</code>s
+— the message is redelivered and the card is charged twice. External side
+effects must be <strong>idempotent</strong>, usually via durable operation IDs and downstream
+deduplication. Redis gives you at-least-once delivery; <em>you</em> supply
+exactly-once <em>effect</em>.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="persistence--and-the-fork-you-must-budget-memory-for">Persistence — and the fork you must budget memory for<a href="#persistence--and-the-fork-you-must-budget-memory-for" class="hash-link" aria-label="Persistence — and the fork you must budget memory for的直接链接" title="Persistence — and the fork you must budget memory for的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/persistence.svg" alt="RDB snapshots vs AOF append-log with the fsync durability dial, and the copy-on-write fork hazard where a high write rate during BGSAVE/rewrite inflates physical memory and risks an OOMKill under a container limit." width="100%"></figure>
+<ul>
+<li class=""><strong>RDB</strong> writes compact point-in-time snapshots — great for backups, DR, and
+fast restarts of large datasets — but a crash loses writes since the last
+snapshot.</li>
+<li class=""><strong>AOF</strong> is an append-only log replayed on restart; durability vs performance
+is the <strong><code>fsync</code></strong> policy (<code>always</code> → safe/slow, <code>everysec</code> → the common
+balance, <code>no</code> → fast/risky). Run RDB, AOF, both, or neither, by your RPO/RTO.</li>
+<li class=""><strong>The fork trap.</strong> <code>BGSAVE</code> and AOF rewrite <strong>fork a child</strong> that shares pages
+with the parent via copy-on-write. A high write rate while the child lives
+forces page copies and can inflate physical memory well beyond the dataset.
+Under a Kubernetes memory limit, that&#x27;s a textbook <strong>OOMKill</strong>. Watch
+<code>latest_fork_usec</code> and <code>rdb_last_cow_size</code> in <code>INFO</code>.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="replication-failover-and-client-routing">Replication, failover, and client routing<a href="#replication-failover-and-client-routing" class="hash-link" aria-label="Replication, failover, and client routing的直接链接" title="Replication, failover, and client routing的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/replication-failover.svg" alt="Asynchronous replication (not zero-data-loss), replication lag causing stale replica reads, failover by promoting a replica, Sentinel vs Cluster, and MOVED (permanent) vs ASK (temporary) client redirects." width="100%"></figure>
+<p>Replication copies a primary&#x27;s shard to replicas, buying availability, failover,
+and optional read scaling. Three things to internalize:</p>
+<ul>
+<li class=""><strong>It is not zero-data-loss.</strong> Replication is asynchronous; a primary can
+acknowledge a write and die before it reaches a replica. Failover then loses
+that write.</li>
+<li class=""><strong>Replication lag means stale replica reads.</strong> Read a replica right after
+writing the primary and you may get the old value. Replica reads trade
+consistency for scale — fine for feeds, dangerous for &quot;read your own write.&quot;</li>
+<li class=""><strong>Topology:</strong> <strong>Sentinel</strong> monitors and fails over <em>replicated, non-sharded</em>
+Redis; <strong>Cluster</strong> adds slot sharding <em>and</em> replica failover. On a cluster,
+your client follows redirects — <strong><code>MOVED</code></strong> means &quot;wrong permanent owner,
+update your slot map&quot;; <strong><code>ASK</code></strong> means &quot;temporary, a slot is migrating, follow
+once, don&#x27;t cache it.&quot;</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="distributed-locks--and-why-you-never-blindly-del">Distributed locks — and why you never blindly <code>DEL</code><a href="#distributed-locks--and-why-you-never-blindly-del" class="hash-link" aria-label="distributed-locks--and-why-you-never-blindly-del的直接链接" title="distributed-locks--and-why-you-never-blindly-del的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/distributed-lock.svg" alt="Distributed lock: acquire with SET NX PX and an owner token; a timeline showing the stale-holder hazard; correct release via a Lua check-and-delete; and fencing tokens that let a downstream system reject stale holders." width="100%"></figure>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">SET lock:order:123 &lt;unique-token&gt; NX PX 30000</span><br></div></code></pre></div></div>
+<p><code>NX</code> acquires only if absent, <code>PX</code> sets a lease, and the <strong>unique token</strong>
+identifies the owner. The hazard: holder A acquires, pauses (GC, scheduling),
+its lease expires, holder B acquires — and if A wakes and blindly <code>DEL</code>s, it
+frees <strong>B&#x27;s</strong> lock. So <strong>release only if the stored token still matches</strong>,
+atomically in Lua:</p>
+<div class="language-lua codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-lua codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">if redis.call(&#x27;GET&#x27;, KEYS[1]) == ARGV[1] then</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">  return redis.call(&#x27;DEL&#x27;, KEYS[1])</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">end</span><br></div></code></pre></div></div>
+<p>For high-value correctness (payments, coordination), add <strong>fencing tokens</strong>:
+every acquisition gets a monotonically increasing number, and the protected
+downstream system <strong>rejects any operation carrying an older token</strong>. That way a
+stale holder can&#x27;t corrupt state even if its lock lingered across a pause,
+partition, or failover.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="rate-limiting--three-algorithms">Rate limiting — three algorithms<a href="#rate-limiting--three-algorithms" class="hash-link" aria-label="Rate limiting — three algorithms的直接链接" title="Rate limiting — three algorithms的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/rate-limiting.svg" alt="Fixed window (counter plus expiry, permits boundary bursts), sliding window (a sorted set of timestamped request IDs, cleaned and counted atomically via Lua), and token bucket (token count plus last-refill, allows controlled bursts)." width="100%"></figure>
+<ul>
+<li class=""><strong>Fixed window</strong> — <code>INCR</code> a per-window counter with an <code>EXPIRE</code>. Trivial and
+O(1), but it permits <strong>boundary bursts</strong>: 100 requests just before the minute
+rolls and 100 just after can admit 2× the limit across the seam.</li>
+<li class=""><strong>Sliding window</strong> — a Sorted Set of request IDs scored by timestamp:
+<code>ZREMRANGEBYSCORE</code> old entries, <code>ZADD</code> the new one, <code>ZCARD</code> to count, admit or
+reject. Accurate and burst-free — but do the cleanup/count/decision
+<strong>atomically in Lua</strong>, or concurrent requests race past the cap. Cost: it
+stores every request ID.</li>
+<li class=""><strong>Token bucket</strong> — a token count plus a last-refill timestamp; tokens refill
+over time and each request spends one. Best when <strong>controlled bursts</strong> are
+acceptable.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="running-redis-under-kubernetes">Running Redis under Kubernetes<a href="#running-redis-under-kubernetes" class="hash-link" aria-label="Running Redis under Kubernetes的直接链接" title="Running Redis under Kubernetes的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/redis/k8s-memory.svg" alt="Memory sizing under a Kubernetes limit: maxmemory bounds only the dataset, while headroom must cover allocator fragmentation, client and replication buffers, and copy-on-write fork pages; if RSS exceeds the pod limit the kernel OOMKills it." width="100%"></figure>
+<p>The rest is standard stateful-workload care — StatefulSets, PVs with low-latency
+storage, pod anti-affinity/topology spread, PodDisruptionBudgets, graceful
+termination, and replica placement across zones — but the one rule that bites
+hardest is memory:</p>
+<blockquote>
+<p><strong>Never set <code>maxmemory</code> equal to the container memory limit.</strong></p>
+</blockquote>
+<p><code>maxmemory</code> bounds the <em>dataset</em>. The process <strong>RSS</strong> is always larger —
+allocator fragmentation, client and replication buffers, and the copy-on-write
+pages of a persistence fork all sit on top. If RSS crosses the pod limit, the
+kernel <strong>OOMKills</strong> the pod; it is terminated, not throttled. The correct margin
+is <strong>measured</strong> against your dataset size, write rate, and persistence
+behaviour — not a universal percentage — and you still want an eviction policy
+so the dataset itself can&#x27;t grow unbounded.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="consistency-and-outage-design--decide-rediss-role">Consistency and outage design — decide Redis&#x27;s <em>role</em><a href="#consistency-and-outage-design--decide-rediss-role" class="hash-link" aria-label="consistency-and-outage-design--decide-rediss-role的直接链接" title="consistency-and-outage-design--decide-rediss-role的直接链接" translate="no">​</a></h2>
+<p>The single most important design question: <strong>what is Redis here?</strong></p>
+<ul>
+<li class=""><strong>As a cache</strong>, the database (or another durable system) is the authority.
+Don&#x27;t pretend cache and DB are two magically-synchronized equals. Specify your
+acceptable staleness and make the app safe with <strong>stale or missing</strong> Redis
+data.</li>
+<li class=""><strong>If Redis is unavailable</strong>, cache users can fall back to the DB — but that&#x27;s
+exactly how a cache outage becomes a <em>cascading</em> outage. Protect the database
+with <strong>circuit breakers, load shedding, request coalescing</strong>, and possibly
+local/stale cache.</li>
+<li class=""><strong>Sessions, queues, and locks put Redis on the correctness/availability
+path.</strong> Losing a cache is an annoyance; losing a lock coordinator or session
+store is an incident. Those roles demand stronger HA and durability — and an
+honest answer to &quot;what happens when this node fails mid-operation?&quot;</li>
+</ul>
+<p>The retry-ambiguity trap deserves its own line: <strong>a timeout does not prove the
+write didn&#x27;t happen.</strong> Redis may have run your <code>INCR</code> and lost only the
+<em>response</em>; a blind retry double-increments. Classify retryable errors, and use
+idempotency / operation IDs for anything non-idempotent.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="observability-and-troubleshooting">Observability and troubleshooting<a href="#observability-and-troubleshooting" class="hash-link" aria-label="Observability and troubleshooting的直接链接" title="Observability and troubleshooting的直接链接" translate="no">​</a></h2>
+<p>When latency spikes, work the checklist instead of guessing:</p>
+<ul>
+<li class=""><strong>Separate</strong> server latency from app/network latency — connection pools, DNS,
+TLS, proxies, RTT.</li>
+<li class="">Look for <strong>expensive commands</strong>: large result sets, long Lua scripts, bad
+scans, big-key operations.</li>
+<li class="">Check <strong>CPU saturation</strong> and whether <strong>one shard is hot</strong>.</li>
+<li class="">Check <strong><code>maxmemory</code>, evictions, fragmentation, swap/page faults</strong>, and
+copy-on-write pressure. Heavy <strong>swap</strong> is death by a thousand page faults —
+it turns memory accesses into disk accesses.</li>
+<li class="">Correlate with <strong>RDB snapshots, AOF rewrites, fork latency</strong>, and disk
+performance.</li>
+<li class="">Check <strong>replication lag, reconnects/full syncs, slot movement</strong>, and network
+partitions.</li>
+</ul>
+<p>Useful tools: <code>INFO memory</code>, <code>MEMORY USAGE key</code>, <code>MEMORY STATS</code>, <code>SLOWLOG</code>,
+<code>LATENCY</code> commands, and <code>redis-cli --bigkeys</code>. Use <strong>persistent connection
+pools</strong> rather than a TCP/TLS handshake per request — and note that oversized
+pools aren&#x27;t automatically better.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="security-baseline">Security baseline<a href="#security-baseline" class="hash-link" aria-label="Security baseline的直接链接" title="Security baseline的直接链接" translate="no">​</a></h2>
+<p>Authentication and <strong>ACLs</strong> (least-privilege application identities), <strong>network
+isolation / private connectivity</strong>, <strong>TLS</strong> where required, <strong>secret-management
+integration</strong>, <strong>restricted administrative commands</strong>, and monitoring/audit
+appropriate to the environment. Treat <code>FLUSHALL</code>, <code>CONFIG</code>, <code>KEYS</code>, and
+<code>DEBUG</code> as dangerous and gate them.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="a-senior-design-framework">A senior design framework<a href="#a-senior-design-framework" class="hash-link" aria-label="A senior design framework的直接链接" title="A senior design framework的直接链接" translate="no">​</a></h2>
+<p>For almost any Redis architecture question, answer in this order — it&#x27;s the
+difference between &quot;use Redis&quot; and a design that survives production:</p>
+<ol>
+<li class=""><strong>Requirement &amp; consistency target</strong></li>
+<li class=""><strong>Data structure</strong></li>
+<li class=""><strong>Key design &amp; hash-tag / slot implications</strong></li>
+<li class=""><strong>TTL / lifecycle</strong></li>
+<li class=""><strong>Atomicity &amp; concurrency</strong></li>
+<li class=""><strong>Memory / big-key / hot-key risk</strong></li>
+<li class=""><strong>Persistence &amp; backup</strong></li>
+<li class=""><strong>Replication / HA / failover</strong></li>
+<li class=""><strong>Cluster scaling / resharding</strong></li>
+<li class=""><strong>Failure &amp; retry behaviour</strong></li>
+<li class=""><strong>Observability / capacity / graceful degradation</strong></li>
+</ol>
+<p>Five rules worth memorizing:</p>
+<ul>
+<li class="">Redis Cluster distributes <strong>keys, not the members inside one key</strong>.</li>
+<li class="">A single key maps to <strong>one slot and one primary</strong> — extra shards don&#x27;t fix a
+hot key.</li>
+<li class="">Use <code>{...}</code> <strong>deliberately</strong>; an over-broad tag collapses many logical
+partitions into one slot.</li>
+<li class="">Design failure behaviour from Redis&#x27;s <strong>role</strong> — losing a cache ≠ losing a
+session store, queue, or lock coordinator.</li>
+<li class="">Whenever you propose Redis, immediately test the design against
+<strong>concurrency, expiration, network failure, failover, and retry.</strong></li>
+</ul>
+<hr>
+<p>Redis 8 is faster, broader (vectors, JSON, time series, search all in the core),
+and open under AGPL again — but none of that changes the physics. A key is still
+one slot on one primary. A fork still copies pages under write load. A cache
+still shields a database that will fall over without it. The teams that run
+Redis well aren&#x27;t the ones who memorized the commands; they&#x27;re the ones who
+designed the <strong>keys</strong>, the <strong>TTLs</strong>, the <strong>failure behaviour</strong>, and the
+<strong>memory budget</strong> before the traffic arrived.</p>
+<p><strong>Design the key, not just the cache.</strong></p></div><footer class="docusaurus-mt-lg"><div class="row margin-top--sm theme-blog-footer-edit-meta-row"><div class="col"><b>标签：</b><ul class="tags_jXut padding--none margin-left--sm"><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/redis">redis</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/redis-cluster">redis-cluster</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/caching">caching</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/distributed-systems">distributed-systems</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/hot-keys">hot-keys</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/big-keys">big-keys</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/backend">backend</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/production">production</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/deep-dive">deep-dive</a></li></ul></div></div><div class="row margin-top--sm theme-blog-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/whereq/whereq.github.io-docusaurus/tree/main/blog/Redis-Production-Deep-Dive.mdx" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>编辑此页</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><div style="margin-top:2rem;padding-top:2rem;border-top:1px solid rgba(245, 166, 35, 0.15)"></div><nav class="pagination-nav docusaurus-mt-lg" aria-label="博文分页导航"><a class="pagination-nav__link pagination-nav__link--prev" href="/zh-CN/blog/Redis-Production-Deep-Dive-CN"><div class="pagination-nav__sublabel">较新一篇</div><div class="pagination-nav__label">Redis 生产实战 —— 面向 Redis 8 的深度指南：集群内幕、热键、大键，以及为故障而设计</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/zh-CN/blog/Responsible-AI-A-Practical-Guide-CN"><div class="pagination-nav__sublabel">较旧一篇</div><div class="pagination-nav__label">负责任的 AI，落到实处 —— 狭义、生成式、智能体，以及如影随形的风险</div></a></nav></main><div class="col col--2"><div class="tableOfContents_bqdL thin-scrollbar"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#what-redis-8-actually-is-and-why-the-license-matters-in-prod" class="table-of-contents__link toc-highlight">What &quot;Redis 8&quot; actually is (and why the license matters in prod)</a></li><li><a href="#the-mental-model" class="table-of-contents__link toc-highlight">The mental model</a><ul><li><a href="#pick-the-structure-not-just-a-cache" class="table-of-contents__link toc-highlight">Pick the structure, not just &quot;a cache&quot;</a></li></ul></li><li><a href="#the-cluster-model-nodes-shards-slots-primaries-replicas" class="table-of-contents__link toc-highlight">The cluster model: nodes, shards, slots, primaries, replicas</a><ul><li><a href="#how-a-key-finds-its-home" class="table-of-contents__link toc-highlight">How a key finds its home</a></li><li><a href="#hash-tags---the-sharpest-tool-and-the-easiest-footgun" class="table-of-contents__link toc-highlight">Hash tags <code>{...}</code> — the sharpest tool, and the easiest footgun</a></li></ul></li><li><a href="#ttl-expiration-and-eviction--three-different-things" class="table-of-contents__link toc-highlight">TTL, expiration, and eviction — three different things</a></li><li><a href="#atomicity-single-commands-transactions-lua-pipelining" class="table-of-contents__link toc-highlight">Atomicity: single commands, transactions, Lua, pipelining</a></li><li><a href="#caching-patterns-and-the-failure-modes-that-hurt" class="table-of-contents__link toc-highlight">Caching patterns and the failure modes that hurt</a><ul><li><a href="#cache-aside-done-right" class="table-of-contents__link toc-highlight">Cache-aside, done right</a></li><li><a href="#the-three-classic-failure-modes" class="table-of-contents__link toc-highlight">The three classic failure modes</a></li></ul></li><li><a href="#hot-keys--excessive-traffic-to-one-key" class="table-of-contents__link toc-highlight">Hot keys — excessive <em>traffic</em> to one key</a></li><li><a href="#big-keys--excessive-data-in-one-key" class="table-of-contents__link toc-highlight">Big keys — excessive <em>data</em> in one key</a></li><li><a href="#streams-vs-pubsub-and-the-exactly-once-trap" class="table-of-contents__link toc-highlight">Streams vs Pub/Sub, and the exactly-once trap</a></li><li><a href="#persistence--and-the-fork-you-must-budget-memory-for" class="table-of-contents__link toc-highlight">Persistence — and the fork you must budget memory for</a></li><li><a href="#replication-failover-and-client-routing" class="table-of-contents__link toc-highlight">Replication, failover, and client routing</a></li><li><a href="#distributed-locks--and-why-you-never-blindly-del" class="table-of-contents__link toc-highlight">Distributed locks — and why you never blindly <code>DEL</code></a></li><li><a href="#rate-limiting--three-algorithms" class="table-of-contents__link toc-highlight">Rate limiting — three algorithms</a></li><li><a href="#running-redis-under-kubernetes" class="table-of-contents__link toc-highlight">Running Redis under Kubernetes</a></li><li><a href="#consistency-and-outage-design--decide-rediss-role" class="table-of-contents__link toc-highlight">Consistency and outage design — decide Redis&#39;s <em>role</em></a></li><li><a href="#observability-and-troubleshooting" class="table-of-contents__link toc-highlight">Observability and troubleshooting</a></li><li><a href="#security-baseline" class="table-of-contents__link toc-highlight">Security baseline</a></li><li><a href="#a-senior-design-framework" class="table-of-contents__link toc-highlight">A senior design framework</a></li></ul></div></div></div></div></div><footer class="theme-layout-footer footer footer--dark"><div class="container container-fluid"><div class="footer__bottom text--center"><div class="footer__copyright">Copyright © 2026 WhereQ Inc. · <a href="/privacy">Privacy Policy</a></div></div></div></footer></div>
+</body>
+</html>
