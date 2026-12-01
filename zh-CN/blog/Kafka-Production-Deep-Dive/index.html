@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="zh-CN" dir="ltr" class="blog-wrapper blog-post-page plugin-blog plugin-id-default" data-has-hydrated="false">
+<head>
+<meta charset="UTF-8">
+<meta name="generator" content="Docusaurus v3.10.0">
+<title data-rh="true">Kafka in Production — A Deep Dive for Kafka 4.4: Durability, Ordering, Consumer Groups, and the Footguns That Wait for You | WhereQ</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" property="og:image" content="https://whereq.github.io/zh-CN/img/whereq-com.png"><meta data-rh="true" name="twitter:image" content="https://whereq.github.io/zh-CN/img/whereq-com.png"><meta data-rh="true" property="og:url" content="https://whereq.github.io/zh-CN/blog/Kafka-Production-Deep-Dive"><meta data-rh="true" property="og:locale" content="zh_CN"><meta data-rh="true" property="og:locale:alternate" content="en"><meta data-rh="true" name="docusaurus_locale" content="zh-CN"><meta data-rh="true" name="docusaurus_tag" content="default"><meta data-rh="true" name="docsearch:language" content="zh-CN"><meta data-rh="true" name="docsearch:docusaurus_tag" content="default"><meta data-rh="true" name="keywords" content="engineering, distributed systems, kubernetes, java, spring, react, ai, ml"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" property="og:title" content="Kafka in Production — A Deep Dive for Kafka 4.4: Durability, Ordering, Consumer Groups, and the Footguns That Wait for You | WhereQ"><meta data-rh="true" name="description" content="Most Kafka incidents are not Kafka losing data. They are a producer that"><meta data-rh="true" property="og:description" content="Most Kafka incidents are not Kafka losing data. They are a producer that"><meta data-rh="true" property="og:type" content="article"><meta data-rh="true" property="article:published_time" content="2026-12-01T00:00:00.000Z"><meta data-rh="true" property="article:author" content="/about"><meta data-rh="true" property="article:tag" content="kafka,kafka-4,event-streaming,distributed-systems,producer,consumer-groups,exactly-once,backend,production,deep-dive"><link data-rh="true" rel="icon" href="/zh-CN/img/favicon-32x32.png"><link data-rh="true" rel="canonical" href="https://whereq.github.io/zh-CN/blog/Kafka-Production-Deep-Dive"><link data-rh="true" rel="alternate" href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive" hreflang="en"><link data-rh="true" rel="alternate" href="https://whereq.github.io/zh-CN/blog/Kafka-Production-Deep-Dive" hreflang="zh-CN"><link data-rh="true" rel="alternate" href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","@id":"https://whereq.github.io/zh-CN/blog/Kafka-Production-Deep-Dive","mainEntityOfPage":"https://whereq.github.io/zh-CN/blog/Kafka-Production-Deep-Dive","url":"https://whereq.github.io/zh-CN/blog/Kafka-Production-Deep-Dive","headline":"Kafka in Production — A Deep Dive for Kafka 4.4: Durability, Ordering, Consumer Groups, and the Footguns That Wait for You","name":"Kafka in Production — A Deep Dive for Kafka 4.4: Durability, Ordering, Consumer Groups, and the Footguns That Wait for You","description":"Most Kafka incidents are not Kafka losing data. They are a producer that","datePublished":"2026-12-01T00:00:00.000Z","author":{"@type":"Person","name":"Dazhi Zhang (Tony)","url":"/about"},"keywords":[],"isPartOf":{"@type":"Blog","@id":"https://whereq.github.io/zh-CN/blog","name":"Blog"}}</script><link rel="alternate" type="application/rss+xml" href="/zh-CN/blog/rss.xml" title="WhereQ RSS Feed">
+<link rel="alternate" type="application/atom+xml" href="/zh-CN/blog/atom.xml" title="WhereQ Atom Feed">
+
+
+
+
+
+
+
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.13.24/dist/katex.min.css" integrity="sha384-odtC+0UGzzFL/6PNoE8rX/SPcQDXBJ+uRepguP4QkPCm2LBxH3FA3y+fKSiJ+AmM" crossorigin="anonymous"><link rel="stylesheet" href="/zh-CN/assets/css/styles.2c350096.css">
+<script src="/zh-CN/assets/js/runtime~main.9f5b9a79.js" defer="defer"></script>
+<script src="/zh-CN/assets/js/main.696a5f46.js" defer="defer"></script>
+</head>
+<body>
+<svg style="display: none;"><defs>
+<symbol id="theme-svg-external-link" viewBox="0 0 24 24"><path fill="currentColor" d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></symbol>
+</defs></svg>
+<script>!function(){var t=function(){try{return new URLSearchParams(window.location.search).get("docusaurus-theme")}catch(t){}}()||function(){try{return window.localStorage.getItem("theme")}catch(t){}}();document.documentElement.setAttribute("data-theme",t||"dark"),document.documentElement.setAttribute("data-theme-choice",t||"dark")}(),function(){try{const c=new URLSearchParams(window.location.search).entries();for(var[t,e]of c)if(t.startsWith("docusaurus-data-")){var a=t.replace("docusaurus-data-","data-");document.documentElement.setAttribute(a,e)}}catch(t){}}()</script><div id="__docusaurus"><link rel="preload" as="image" href="/zh-CN/img/whereq-logo.png"><link rel="preload" as="image" href="/img/kafka/log-anatomy.svg"><link rel="preload" as="image" href="/img/kafka/producer-durability.svg"><link rel="preload" as="image" href="/img/kafka/partition-keying.svg"><link rel="preload" as="image" href="/img/kafka/replication-isr.svg"><link rel="preload" as="image" href="/img/kafka/consumer-rebalance.svg"><link rel="preload" as="image" href="/img/kafka/offset-commit.svg"><link rel="preload" as="image" href="/img/kafka/retention-storage.svg"><link rel="preload" as="image" href="/img/kafka/exactly-once.svg"><link rel="preload" as="image" href="/img/kafka/schema-evolution.svg"><link rel="preload" as="image" href="/img/kafka/connect-streams.svg"><link rel="preload" as="image" href="/img/kafka/lag-debugging.svg"><link rel="preload" as="image" href="/img/kafka/k8s-brokers.svg"><div role="region" aria-label="跳到主要内容"><a class="skipToContent_fXgn" href="#__docusaurus_skipToContent_fallback">跳到主要内容</a></div><nav aria-label="主导航" class="theme-layout-navbar navbar navbar--fixed-top navbar--dark"><div class="navbar__inner"><div class="theme-layout-navbar-left navbar__items"><button aria-label="切换导航栏" aria-expanded="false" class="navbar__toggle clean-btn" type="button"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-miterlimit="10" stroke-width="2" d="M4 7h22M4 15h22M4 23h22"></path></svg></button><a class="navbar__brand" href="/zh-CN/"><div class="navbar__logo"><img src="/zh-CN/img/whereq-logo.png" alt="WhereQ Logo" class="themedComponent_mlkZ themedComponent--light_NVdE"><img src="/zh-CN/img/whereq-logo.png" alt="WhereQ Logo" class="themedComponent_mlkZ themedComponent--dark_xIcU"></div><b class="navbar__title text--truncate">WhereQ</b></a><a class="navbar__item navbar__link" href="/zh-CN/docs/intro">Docs</a><a class="navbar__item navbar__link" href="/zh-CN/atlas">Atlas</a><a href="https://pclegends.games" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link">DOS Games<svg width="13.5" height="13.5" aria-label="(opens in new tab)" class="iconExternalLink_nPIU"><use href="#theme-svg-external-link"></use></svg></a><a aria-current="page" class="navbar__item navbar__link navbar__link--active" href="/zh-CN/blog">Blog</a><a class="navbar__item navbar__link" href="/zh-CN/blog/tags">Tags</a><a class="navbar__item navbar__link" href="/zh-CN/blog/archive">Archive</a><a class="navbar__item navbar__link" href="/zh-CN/about">About</a><a class="navbar__item navbar__link" href="/zh-CN/articles">Articles</a><a class="navbar__item navbar__link" href="/zh-CN/news">News</a></div><div class="theme-layout-navbar-right navbar__items navbar__items--right"><div class="navbar__item dropdown dropdown--hoverable dropdown--right"><a href="#" aria-haspopup="true" aria-expanded="false" role="button" class="navbar__link"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" class="iconLanguage_nlXk"><path fill="currentColor" d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"></path></svg>中文</a><ul class="dropdown__menu"><li><a href="/blog/Kafka-Production-Deep-Dive" target="_self" rel="noopener noreferrer" class="dropdown__link" lang="en">English</a></li><li><a href="/zh-CN/blog/Kafka-Production-Deep-Dive" target="_self" rel="noopener noreferrer" class="dropdown__link dropdown__link--active" lang="zh-CN">中文</a></li></ul></div><a href="https://github.com/whereq" target="_blank" rel="noopener noreferrer" class="navbar__item navbar__link header-github-link" aria-label="GitHub repository"></a><div class="toggle_vylO colorModeToggle_DEke"><button class="clean-btn toggleButton_gllP toggleButtonDisabled_aARS darkNavbarColorModeToggle_X3D1" type="button" disabled="" title="system mode" aria-label="切换浅色/暗黑模式（当前为system mode）"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP lightToggleIcon_pyhR"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP darkToggleIcon_wfgR"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"></path></svg><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" class="toggleIcon_g3eP systemToggleIcon_QzmC"><path fill="currentColor" d="m12 21c4.971 0 9-4.029 9-9s-4.029-9-9-9-9 4.029-9 9 4.029 9 9 9zm4.95-13.95c1.313 1.313 2.05 3.093 2.05 4.95s-0.738 3.637-2.05 4.95c-1.313 1.313-3.093 2.05-4.95 2.05v-14c1.857 0 3.637 0.737 4.95 2.05z"></path></svg></button></div><div class="navbarSearchContainer_Bca1"><div class="navbar__search searchBarContainer_NW3z" dir="ltr"><input placeholder="搜索" aria-label="Search" class="navbar__search-input searchInput_YFbd" value=""><div class="loadingRing_RJI3 searchBarLoadingRing_YnHq"><div></div><div></div><div></div><div></div></div></div></div></div></div><div role="presentation" class="navbar-sidebar__backdrop"></div></nav><div id="__docusaurus_skipToContent_fallback" class="theme-layout-main main-wrapper mainWrapper_z2l0"><div class="container margin-vert--lg"><div class="row"><aside class="col col--3"><nav class="sidebar_re4s thin-scrollbar" aria-label="最近博文导航"><div class="sidebarItemTitle_pO2u margin-bottom--md">Recent Posts</div><div role="group"><h3 class="yearGroupHeading_rMGB">2026</h3><ul class="sidebarItemList_Yudw clean-list"><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Kafka-Production-Deep-Dive-CN">Kafka 生产实战 —— 面向 Kafka 4.4 的深度指南：持久性、顺序性、消费者组，以及那些等着你的坑</a></li><li class="sidebarItem__DBe"><a aria-current="page" class="sidebarItemLink_mo7H sidebarItemLinkActive_I1ZP" href="/zh-CN/blog/Kafka-Production-Deep-Dive">Kafka in Production — A Deep Dive for Kafka 4.4: Durability, Ordering, Consumer Groups, and the Footguns That Wait for You</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Redis-Production-Deep-Dive-CN">Redis 生产实战 —— 面向 Redis 8 的深度指南：集群内幕、热键、大键，以及为故障而设计</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Redis-Production-Deep-Dive">Redis in Production — A Deep Dive for Redis 8: Cluster Internals, Hot Keys, Big Keys, and Designing for Failure</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Responsible-AI-A-Practical-Guide-CN">负责任的 AI，落到实处 —— 狭义、生成式、智能体，以及如影随形的风险</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/Responsible-AI-A-Practical-Guide">Responsible AI, in Practice — Narrow, Generative, Agentic, and the Risk That Rides With Them</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.21-CN">WhereQ-DOSBox 1.0.0.21：终于放得下的顶栏</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.21">WhereQ-DOSBox 1.0.0.21: the top bar that finally fits</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.22-CN">WhereQ-DOSBox 1.0.0.22：一个字母，和 ESC 的真相</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.22">WhereQ-DOSBox 1.0.0.22: one letter, and the truth about ESC</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.20-CN">WhereQ-DOSBox 1.0.0.20：手柄上的存档键</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.20">WhereQ-DOSBox 1.0.0.20: the save button on the gamepad</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.18-CN">WhereQ-DOSBox 1.0.0.18：你早就有的那把键盘</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.18">WhereQ-DOSBox 1.0.0.18: the keyboard you already own</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-com-Why-I-Built-It-CN">我为什么做 WhereQ.com —— 每个地方都有故事</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-com-Why-I-Built-It">Why I Built WhereQ.com — every place has a story</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-CA-React-Demo-CN">whereq.ca：@whereq/react 的实时演示，在你的浏览器里跑起来</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-CA-React-Demo">whereq.ca: the @whereq/react demo, live in your browser</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.15-CN">WhereQ-DOSBox 1.0.0.15：给拇指一个掌机</a></li><li class="sidebarItem__DBe"><a class="sidebarItemLink_mo7H" href="/zh-CN/blog/WhereQ-DOSBox-1.0.0.15">WhereQ-DOSBox 1.0.0.15: a console-style gamepad for your thumb</a></li></ul></div></nav></aside><main class="col col--7"><article class=""><header><h1 class="title_f1Hy">Kafka in Production — A Deep Dive for Kafka 4.4: Durability, Ordering, Consumer Groups, and the Footguns That Wait for You</h1><div class="container_mt6G margin-vert--md"><time datetime="2026-12-01T00:00:00.000Z">2026年12月1日</time> · <!-- -->阅读需 30 分钟</div><div class="margin-top--md margin-bottom--sm row"><div class="col col--12 authorCol_Hf19"><div class="avatar margin-bottom--sm"><div class="avatar__intro authorDetails_lV9A"><div class="avatar__name"><a href="/zh-CN/about"><span class="authorName_yefp" translate="no">Dazhi Zhang (Tony)</span></a></div><div class="authorSocials_rSDt"></div></div></div></div></div></header><div id="__blog-post-container" class="markdown"><p>Most Kafka incidents are not Kafka losing data. They are a producer that
+acknowledged a write to a leader that had no in-sync replica behind it, a
+consumer that sat too long between <code>poll()</code> calls and got thrown out of its
+group mid-batch, a topic auto-created with one partition and one replica
+because nobody disabled <code>auto.create.topics.enable</code>, or an &quot;exactly-once&quot;
+pipeline that was really at-least-once with an idempotent producer taped on
+top. Kafka is not hard to use. It is easy to <em>misuse</em> — and the defaults that
+protect a laptop are the ones that lose your data at 3 a.m.</p>
+<p>This is a deep dive written against the <strong>latest stable Kafka — 4.4.0</strong>, released
+<strong>22 October 2026</strong>. It walks the whole surface: the log model, producer
+durability, partitioning and ordering, replication and the ISR, consumer groups
+and rebalancing, offsets and retention, exactly-once, schemas, Connect and
+Streams, security, and the operational checklist. Every diagram is the
+load-bearing part; the prose connects them.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="what-kafka-44-actually-is-and-why-the-defaults-moved-under-you">What &quot;Kafka 4.4&quot; actually is (and why the defaults moved under you)<a href="#what-kafka-44-actually-is-and-why-the-defaults-moved-under-you" class="hash-link" aria-label="What &quot;Kafka 4.4&quot; actually is (and why the defaults moved under you)的直接链接" title="What &quot;Kafka 4.4&quot; actually is (and why the defaults moved under you)的直接链接" translate="no">​</a></h2>
+<p>Before the internals, five facts about the current release that change
+production decisions:</p>
+<ul>
+<li class=""><strong>Kafka is KRaft-only.</strong> ZooKeeper was removed in <strong>4.0</strong> (18 March 2025).
+There is no migration left to do, no <code>zookeeper.connect</code> left to unset, and
+no excuse for running an old broker. <code>node.id</code> replaced <code>broker.id</code>, and the
+<code>kafka-storage</code> tool prepares the metadata log.</li>
+<li class=""><strong>The cadence is three releases a year</strong>, one every four months. The lines
+supported today are <strong>4.4.0</strong> (22 Oct 2026), <strong>4.3.2</strong> (23 Oct 2026) and
+<strong>4.2.2</strong> (29 Sep 2026). Bugfix releases happen &quot;as needed for supported
+releases only&quot; — so a patch line is where the <em>data-loss fixes</em> land, not
+the features.</li>
+<li class=""><strong>4.4.0 carries 25 KIPs and 963 commits since 4.3.0.</strong> The ones that touch
+production behaviour: <strong>KIP-1170</strong> (storage directories formatted by
+<code>kafka-storage</code> are no longer forward-compatible — the broker must be the
+same version as, or newer than, the tool that formatted the directory,
+<em>regardless of</em> the <code>--release-version</code> you passed), <strong>KIP-1191</strong>
+(dead-letter queues for share groups, which need <code>share.version=2</code>),
+<strong>KIP-909</strong> (<code>bootstrap.resolve.timeout.ms</code>, so a client can re-resolve
+<code>bootstrap.servers</code> after a DNS failure), <strong>KIP-1319</strong> (<code>TxnOffsetCommit</code> v6
+carries topic IDs and granular errors), <strong>KIP-1312</strong> (controllers can be
+unregistered), <strong>KIP-1241</strong> (<code>remote.copy.lag.bytes</code> / <code>.ms</code> for tiered
+storage), <strong>KIP-1242</strong> (misrouted client connections are now detected), and
+<strong>KIP-1220</strong> (<code>kafka-cluster.sh api-versions</code> replaces the deprecated
+<code>kafka-broker-api-versions.sh</code>).</li>
+<li class=""><strong>Kafka 5.0 is already deprecating things.</strong> <code>broker.id</code> (<strong>KIP-1232</strong>), the
+<code>ClientQuotaCallback#updateClusterMetadata</code> method, and the remaining
+Yammer-based classic-group metrics (<strong>KIP-1301</strong>) are all marked for removal.
+If your runbook still says <code>broker.id</code>, it is already running on borrowed
+time.</li>
+<li class=""><strong>Patch releases in the 4.x line are not cosmetic.</strong> 4.3.2 fixed
+<strong>two potential data-loss issues</strong> in tiered storage — size-based retention
+and time-index truncation — plus dependency CVEs. 4.3.1 fixed a <strong>critical
+Kafka Streams RocksDB native memory leak</strong> (KAFKA-20616).</li>
+</ul>
+<p>Versions and dates here are checked against
+<a href="https://kafka.apache.org/community/downloads/" target="_blank" rel="noopener noreferrer" class="">kafka.apache.org</a> and the
+project&#x27;s release notes and upgrade guides; treat <code>4.4.0</code> as &quot;current at time
+of writing&quot; and confirm against your distribution.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-mental-model">The mental model<a href="#the-mental-model" class="hash-link" aria-label="The mental model的直接链接" title="The mental model的直接链接" translate="no">​</a></h2>
+<p>Kafka is a <strong>distributed, partitioned, replicated, append-only log</strong>. Three
+consequences follow immediately, and every footgun in this post is a corollary
+of one of them:</p>
+<ol>
+<li class=""><strong>Order is per partition.</strong> Not per topic. Global ordering across a topic
+does not exist and cannot be created by tuning.</li>
+<li class=""><strong>A record lives only as long as it is retained.</strong> Kafka is not a database.
+There is no <code>UPDATE</code> and no <code>DELETE</code> of a record — only offsets moving and
+segments disappearing.</li>
+<li class=""><strong>Everything is a retry.</strong> Networks fail, brokers bounce, and the client
+retries. So the design question is never &quot;will it fail?&quot; but always
+&quot;<strong>what does a duplicate do?</strong>&quot;</li>
+</ol>
+<p>Retire the phrase &quot;Kafka gives exactly-once delivery&quot; in design reviews. Kafka
+gives you <strong>at-least-once by default</strong>, and it gives you <strong>exactly-once for a
+Kafka-to-Kafka read-process-write cycle</strong> if — and only if — you turn on the
+idempotent producer, use a transaction, and read with
+<code>isolation.level=read_committed</code>. Everything else is at-least-once, and <em>your</em>
+side effects have to be idempotent.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="topic-partition-offset-segment">Topic, partition, offset, segment<a href="#topic-partition-offset-segment" class="hash-link" aria-label="Topic, partition, offset, segment的直接链接" title="Topic, partition, offset, segment的直接链接" translate="no">​</a></h3>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/log-anatomy.svg" alt="Anatomy of a Kafka log: a topic named orders with three partitions, each partition a row of records numbered by offset, and a consumer group where one member owns partitions 0 and 1 and another owns partition 2." width="100%"></figure>
+<table><thead><tr><th>Term</th><th>What it actually is</th></tr></thead><tbody><tr><td><strong>Topic</strong></td><td>A named, logical stream. Not a container that holds data — a name over a set of partitions.</td></tr><tr><td><strong>Partition</strong></td><td>The unit of parallelism <em>and</em> of ordering. One ordered log, one leader, N−1 followers.</td></tr><tr><td><strong>Offset</strong></td><td>A position <strong>inside one partition</strong>. <code>orders-3@1024</code> means partition 3, position 1024. Not a global id.</td></tr><tr><td><strong>Segment</strong></td><td>A chunk of a partition&#x27;s log on disk (<code>log.segment.bytes</code>, default 1 GiB). Retention deletes whole segments.</td></tr><tr><td><strong>Replication factor</strong></td><td>How many copies of each partition exist, leader included. RF=3 means three copies.</td></tr><tr><td><strong>Consumer group</strong></td><td>A set of consumers that split the partitions of a topic between them. One partition, one owner.</td></tr></tbody></table>
+<p>The single sentence worth memorising: <strong>a partition is a log, an offset is a
+position in that log, and a consumer group is a set of readers that divide the
+logs between them.</strong></p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-producer--where-durability-is-actually-decided">The producer — where durability is actually decided<a href="#the-producer--where-durability-is-actually-decided" class="hash-link" aria-label="The producer — where durability is actually decided的直接链接" title="The producer — where durability is actually decided的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/producer-durability.svg" alt="The producer durability ladder: acks=0 is a firehose with no acknowledgement, acks=1 waits for the leader only, acks=all waits for the in-sync replicas, and the idempotent producer plus a transaction add exactly-once on top." width="100%"></figure>
+<p>Most &quot;Kafka lost my message&quot; incidents are decided by three settings and
+nothing else. Here are the 4.x producer defaults, all of which differ from
+what older runbooks still say:</p>
+<table><thead><tr><th>Setting</th><th>4.x default</th><th>What it means</th></tr></thead><tbody><tr><td><code>acks</code></td><td><code>all</code></td><td>Wait for the full in-sync replica set. Since 3.0.</td></tr><tr><td><code>enable.idempotence</code></td><td><code>true</code></td><td>Exactly one copy per producer session per partition. Since 3.0.</td></tr><tr><td><code>max.in.flight.requests.per.connection</code></td><td><code>5</code></td><td>Ordering is preserved up to 5 in flight.</td></tr><tr><td><code>retries</code></td><td><code>Integer.MAX_VALUE</code></td><td>When idempotence is on.</td></tr><tr><td><code>linger.ms</code></td><td><code>5</code></td><td><strong>Changed from <code>0</code> in 4.0</strong> — the producer now waits 5 ms for company.</td></tr><tr><td><code>batch.size</code></td><td><code>16384</code></td><td>Bytes per partition batch, <em>before</em> compression.</td></tr><tr><td><code>buffer.memory</code></td><td><code>33554432</code></td><td>32 MB of accumulator, per producer instance.</td></tr><tr><td><code>compression.type</code></td><td><code>none</code></td><td></td></tr><tr><td><code>delivery.timeout.ms</code></td><td><code>120000</code></td><td>Total budget for a record, retries included.</td></tr><tr><td><code>request.timeout.ms</code></td><td><code>30000</code></td><td></td></tr><tr><td><code>max.block.ms</code></td><td><code>60000</code></td><td>How long <code>send()</code> may block when the buffer is full.</td></tr><tr><td><code>partitioner.class</code></td><td>unset</td><td>The built-in partitioner. <code>DefaultPartitioner</code> and <code>UniformStickyPartitioner</code> were <strong>removed in 4.0</strong>.</td></tr></tbody></table>
+<p>Now the things that bite:</p>
+<ul>
+<li class=""><strong><code>acks=all</code> on its own is not durability.</strong> It means &quot;wait for every replica
+currently in the ISR&quot;. If the ISR has shrunk to one replica, <code>acks=all</code>
+waits for one replica — which is <code>acks=1</code> with extra steps. What turns it
+into a guarantee is <strong><code>min.insync.replicas=2</code></strong> on the topic, which <em>rejects</em>
+the write when the ISR is too small. A rejection is loud and retryable; a
+silent loss is neither.</li>
+<li class=""><strong><code>acks=0</code> is a firehose.</strong> No acknowledgement at all, <code>RecordMetadata.offset</code>
+is <code>-1</code>, and you cannot know whether the write happened. It is fine for
+metrics and telemetry that you can afford to lose, and wrong for everything
+else.</li>
+<li class=""><strong><code>enable.idempotence=true</code> is not a magic word.</strong> It requires <code>acks=all</code>,
+<code>retries &gt; 0</code> and <code>max.in.flight ≤ 5</code>; if you set a conflicting value the
+client disables idempotence <em>silently</em>. It gives you exactly one copy per
+producer session per partition — it does <strong>not</strong> deduplicate across a
+producer restart, and it does <strong>not</strong> order anything across partitions.</li>
+<li class=""><strong><code>linger.ms</code> changed from 0 to 5 in 4.0.</strong> Your producer now waits up to
+5 ms for company by default. Throughput up, tail latency up by up to 5 ms.
+If a latency SLO moved after your 4.0 upgrade, this is why.</li>
+<li class=""><strong><code>max.block.ms=60000</code> is the one that blocks your thread.</strong> If the
+accumulator fills — a broker stall, a slow network, a huge record — <code>send()</code>
+blocks for up to a minute and then throws <code>TimeoutException</code>. A long GC pause
+or a partition outage becomes backpressure in your request thread.</li>
+<li class=""><strong><code>delivery.timeout.ms=120000</code> bounds the whole retry budget.</strong> When it
+expires the record is failed — and it may still be in the log. A blind retry
+duplicates it.</li>
+<li class=""><strong>A record larger than <code>batch.size</code> gets its own unbatched allocation</strong>
+outside the pooled buffer. One oversized record in a hot path is a
+well-known way to blow up <code>buffer.memory</code>.</li>
+</ul>
+<blockquote>
+<p><strong>Senior nuance:</strong> the producer&#x27;s <code>buffer.memory</code> is a <em>client-side</em> budget.
+A producer with 32 MB of buffer and 200 instances across a fleet is holding
+6.4 GB in client memory — memory the broker cannot see and cannot shed.</p>
+</blockquote>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="partitioning-keying-and-the-hot-partition">Partitioning, keying, and the hot partition<a href="#partitioning-keying-and-the-hot-partition" class="hash-link" aria-label="Partitioning, keying, and the hot partition的直接链接" title="Partitioning, keying, and the hot partition的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/partition-keying.svg" alt="How a record key maps to a partition: the key is hashed and taken modulo the partition count, which is what buys per-key ordering; the same mechanism concentrates a hot key onto one partition and one broker." width="100%"></figure>
+<ul>
+<li class=""><strong>With a key</strong>, the built-in partitioner hashes it (murmur2) and takes the
+result modulo the partition count. Same key → same partition → <strong>ordering
+per key</strong>. That is the entire ordering guarantee, and it is a consequence of
+the hashing, not a separate feature.</li>
+<li class=""><strong>Without a key</strong>, the built-in sticky partitioner sends records to one
+partition until it has enough bytes for a batch, then moves. Great for
+throughput, zero ordering.</li>
+<li class=""><strong>The partition count is a one-shot decision.</strong> You can add partitions; you
+can never remove them, and you cannot re-map existing keys to different
+partitions without rewriting the data. Key scheme — same. Both are the
+hardest things to change after the fact.</li>
+<li class=""><strong>The hot partition</strong> is the classic scaling failure: one key, one customer,
+one device, one tenant that owns most of the traffic. Everything for that
+key lands on one partition, on one broker, and that broker becomes the
+bottleneck while its consumer lag becomes the group&#x27;s lag. Adding partitions
+does <strong>not</strong> help an existing hot key; adding brokers does not either.<!-- -->
+<ul>
+<li class="">Sub-shard the key (<code>customerId</code> → <code>customerId + &quot;:&quot; + hash % 16</code>) when the
+domain allows it — but understand that you are trading per-key ordering for
+distribution, and only if your consumer does not need per-key order.</li>
+<li class="">Split the topic when the key is a genuine entity identity and the volume
+is irreducible.</li>
+<li class="">Watch for the second-order effect: a hot partition is also a hot
+<em>consumer</em>, because one consumer owns one partition and can only process it
+serially. Two hot partitions need two consumers, not one.</li>
+</ul>
+</li>
+<li class=""><strong><code>auto.create.topics.enable</code> defaults to <code>true</code>, <code>num.partitions</code> defaults
+to <code>1</code>, and <code>default.replication.factor</code> defaults to <code>1</code>.</strong> Those three
+defaults together mean a typo&#x27;d topic name silently creates a
+single-partition, single-replica topic: no redundancy, no parallelism, no
+alarm, and a topic you cannot fix by adding partitions later. <strong>Create
+topics explicitly and set <code>auto.create.topics.enable=false</code>.</strong></li>
+</ul>
+<p>Sizing, in one line: partitions ≈ (target throughput ÷ comfortable
+per-partition throughput), rounded up, then check partitions-per-broker —
+a broker with hundreds of partitions pays more in controller and group
+coordination than it gains.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="replication-the-isr-and-the-durability-knob">Replication, the ISR, and the durability knob<a href="#replication-the-isr-and-the-durability-knob" class="hash-link" aria-label="Replication, the ISR, and the durability knob的直接链接" title="Replication, the ISR, and the durability knob的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/replication-isr.svg" alt="Replication of one partition across a leader and two followers, the in-sync replica set, the min.insync.replicas threshold that rejects writes when the set is too small, and the unclean leader election that must stay off." width="100%"></figure>
+<ul>
+<li class=""><strong>Leader and followers.</strong> Every partition has exactly one leader. Writes go
+to the leader; followers fetch from it. Only the leader serves reads and
+writes for that partition.</li>
+<li class=""><strong>The ISR is the health metric.</strong> The in-sync replica set is the replicas
+that have caught up. A follower that lags more than
+<code>replica.lag.time.max.ms</code> (30 s) is <em>removed</em> from the ISR — it is not
+dead, it is just behind, and it will rejoin when it catches up.</li>
+<li class=""><strong><code>min.insync.replicas</code> is the durability knob, and its default is <code>1</code>.</strong>
+With RF=3 and <code>min.insync.replicas=2</code>, a write is rejected when fewer than
+two replicas are in sync. That converts a silent data-loss window into a
+visible, retryable error — which is exactly what you want. With the default
+of <code>1</code> you have no protection at all: <code>acks=all</code> will happily succeed on a
+single surviving replica.</li>
+<li class=""><strong><code>unclean.leader.election.enable</code> defaults to <code>false</code>. Leave it false.</strong>
+Turning it on lets an out-of-sync follower become leader, so it can serve
+stale data and silently drop the records the old leader had and it did not.
+It is the &quot;availability at the cost of silent corruption&quot; switch, and
+turning it on is a decision about which you are willing to lose.</li>
+<li class=""><strong>ELR (eligible leader replicas, KIP-966)</strong> is on by default for new
+clusters since 4.1. A follower that fell out of the ISR but is still close
+enough stays in the <em>eligible</em> set, so a failover does not have to promote a
+badly-lagging replica. Mind the side effect: once ELR is enabled, a
+<code>min.insync.replicas</code> you set at the <strong>broker</strong> level is dropped and it
+becomes a <strong>cluster</strong>-level setting — check where your value actually lives.</li>
+</ul>
+<p>The subtle one, worth stating twice: <strong>the leader can be perfectly healthy
+while the ISR is degraded.</strong> <code>acks=all</code> waits for the <em>current</em> ISR, so if
+the ISR is down to one replica, <code>acks=all</code> returns fast and durability is
+gone. That is why <code>min.insync.replicas</code> is the setting that actually encodes
+your durability requirement — and why it must be set per topic, not just
+per cluster.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="consumer-groups-rebalancing-and-the-classic-footgun">Consumer groups, rebalancing, and the classic footgun<a href="#consumer-groups-rebalancing-and-the-classic-footgun" class="hash-link" aria-label="Consumer groups, rebalancing, and the classic footgun的直接链接" title="Consumer groups, rebalancing, and the classic footgun的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/consumer-rebalance.svg" alt="The max.poll.interval footgun: a consumer polls a batch of 500 records, spends longer than max.poll.interval.ms processing it, is declared failed, and its partitions move to another member while it is still working, so the same records are processed twice." width="100%"></figure>
+<table><thead><tr><th>Consumer setting</th><th>4.x default</th><th>Note</th></tr></thead><tbody><tr><td><code>group.protocol</code></td><td><code>classic</code></td><td><code>consumer</code> selects the KIP-848 protocol, which you opt into.</td></tr><tr><td><code>session.timeout.ms</code></td><td><code>45000</code></td><td>Classic protocol only; the consumer protocol uses the broker&#x27;s <code>group.consumer.session.timeout.ms</code> (default <code>45000</code>).</td></tr><tr><td><code>heartbeat.interval.ms</code></td><td><code>3000</code></td><td>Classic protocol only; the consumer protocol uses <code>group.consumer.heartbeat.interval.ms</code> (default <code>5000</code>).</td></tr><tr><td><code>max.poll.interval.ms</code></td><td><code>300000</code></td><td>The maximum delay between <code>poll()</code> calls.</td></tr><tr><td><code>max.poll.records</code></td><td><code>500</code></td><td>Records handed to you per poll.</td></tr><tr><td><code>enable.auto.commit</code></td><td><code>true</code></td><td></td></tr><tr><td><code>auto.offset.reset</code></td><td><code>latest</code></td><td><strong>A new group starts at the end of the log.</strong></td></tr></tbody></table>
+<ul>
+<li class=""><strong>The partition is the unit of parallelism.</strong> One partition is consumed by
+exactly one member of a group. A group with 20 members and 8 partitions has
+12 members doing nothing. Scaling a consumer means adding partitions (or
+adding <em>topics</em>), not adding instances.</li>
+<li class=""><strong>The footgun is arithmetic, not folklore.</strong> <code>max.poll.records=500</code> and
+<code>max.poll.interval.ms=300000</code>. If 500 records take more than five minutes to
+process — a slow downstream call, a rate-limited API, a GC pause, a cold
+cache — the consumer is declared failed, the group rebalances, and its
+partitions move to another member <strong>while the first consumer is still
+processing them</strong>. Now the same records are processed twice, concurrently,
+and the original consumer&#x27;s commit fails with <code>CommitFailedException</code>.</li>
+<li class=""><strong>The fix is not &quot;raise the timeout.&quot;</strong> Raise it if you must, but the real
+fix is to (a) take a smaller batch (<code>max.poll.records</code>), (b) keep the
+per-batch processing time well under the poll interval, (c) hand long work
+to a separate executor and commit offsets only for what has actually
+finished, and (d) use <strong>static membership</strong> (<code>group.instance.id</code>) so a
+restarting consumer keeps its partitions and a deploy does not trigger a
+rebalance at all.</li>
+<li class=""><strong>Rebalance storms.</strong> A rolling deploy of <em>N</em> consumers causes <em>N</em>
+rebalances, and under the classic protocol the default <strong>eager</strong> assignor
+stops the world while each one happens. Use
+<code>partition.assignment.strategy=CooperativeStickyAssignor</code> so partitions are
+moved incrementally and only the affected ones are revoked, or move to
+<code>group.protocol=consumer</code> (KIP-848), where the <em>broker</em> does the assignment
+and does it incrementally.</li>
+<li class=""><strong><code>onPartitionsRevoked</code> is the last safe moment</strong> to flush and commit before
+another member takes over. Work that is still in flight at that point will
+be handed to somebody else.</li>
+<li class=""><strong><code>group.coordinator.rebalance.protocols</code> is deprecated in 4.3</strong> and will be
+removed. Plan for the new protocol rather than for that flag.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="offsets--where-the-data-actually-disappears">Offsets — where the data actually disappears<a href="#offsets--where-the-data-actually-disappears" class="hash-link" aria-label="Offsets — where the data actually disappears的直接链接" title="Offsets — where the data actually disappears的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/offset-commit.svg" alt="Offset commit ordering: committing the offset before the side effect loses work on a crash, while committing after the side effect duplicates it, and auto-commit can commit past records that were never processed." width="100%"></figure>
+<ul>
+<li class="">Offsets live in <strong><code>__consumer_offsets</code></strong>, a compacted internal topic (RF 3
+by default). The group coordinator owns the <em>assignment</em>; <code>__consumer_offsets</code>
+owns the <em>position</em>.</li>
+<li class=""><strong>Commit order decides whether you lose or duplicate.</strong> Processing first and
+committing second gives <strong>at-least-once</strong> — a crash in between replays the
+batch, which is the safe direction. Committing first and processing second
+gives <strong>at-most-once</strong> — a crash in between <em>loses</em> the batch, which is the
+dangerous direction. Choose deliberately; the safe default is to duplicate.</li>
+<li class=""><strong>Auto-commit commits the position of the last poll</strong>, not the last record
+you processed. With slow processing, auto-commit can commit <em>past</em> records
+you never finished — silent data loss, with no error anywhere. Either
+disable it (<code>enable.auto.commit=false</code>) and commit explicitly after
+processing, or accept that it is only safe for at-most-once workloads.</li>
+<li class=""><strong><code>auto.offset.reset=latest</code> is the default.</strong> A brand-new consumer group
+starts at the <em>end</em> of the log and skips everything already written. That is
+right for a live tail and catastrophic for a consumer that must replay
+history. Set <code>earliest</code> where replay matters, and be explicit about it.</li>
+<li class=""><strong>Retention can invalidate a committed offset.</strong> If the group&#x27;s committed
+offset points at data that retention has already deleted, Kafka does not
+error — the consumer silently starts at the log start and reprocesses
+everything still there. A duplicate storm with no alarm. The group must
+finish inside the retention window, or the window must be sized for the
+group&#x27;s worst-case outage.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="retention-storage-and-tiered-storage">Retention, storage, and tiered storage<a href="#retention-storage-and-tiered-storage" class="hash-link" aria-label="Retention, storage, and tiered storage的直接链接" title="Retention, storage, and tiered storage的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/retention-storage.svg" alt="How retention works: the log is a sequence of segments, time-based and size-based retention delete whole segments, log compaction keeps the last value per key, and tiered storage moves cold segments to object storage." width="100%"></figure>
+<ul>
+<li class=""><strong>The log is a sequence of segments</strong> (<code>log.segment.bytes</code>, default 1 GiB).
+Retention deletes whole segments — never a record inside one. That is why
+your effective retention is &quot;up to one segment more than you asked for&quot;.</li>
+<li class=""><strong>Time-based and size-based retention both apply</strong>, and whichever fires
+first deletes the segment. <code>retention.ms</code> defaults to 7 days. Setting only
+one of the two lets an unbounded topic fill the disk.</li>
+<li class=""><strong>Log compaction keeps the last value per key</strong> and removes older ones. Use
+it for state-like topics — <code>__consumer_offsets</code>, Streams changelogs,
+compacted snapshots — and never for an event log, because compaction
+destroys the intermediate values an event consumer needs.</li>
+<li class=""><strong>Tiered storage</strong> (KIP-405) moves cold segments to object storage. It is a
+broker-level switch (<code>remote.log.storage.system.enable</code>) <em>plus</em> a per-topic
+switch (<code>remote.storage.enable</code>), with <code>local.retention.ms</code> controlling how
+long data stays on local disk. The trade is cheap storage against a slower
+read path — and 4.3.2 had to fix <strong>two potential data-loss issues</strong> in
+exactly this area (size-based retention and time-index truncation). Use a
+supported patch release and <em>test a restore</em>.</li>
+<li class=""><strong>Disk is the constraint that actually bites.</strong> A broker that cannot keep up
+with the write rate stalls the producer, the producer&#x27;s <code>buffer.memory</code>
+fills, and then <code>max.block.ms</code> fires and your request thread blocks. Watch
+disk I/O wait, not just free space.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="exactly-once--and-the-trap-inside-it">Exactly-once — and the trap inside it<a href="#exactly-once--and-the-trap-inside-it" class="hash-link" aria-label="Exactly-once — and the trap inside it的直接链接" title="Exactly-once — and the trap inside it的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/exactly-once.svg" alt="The three ingredients of exactly-once in Kafka: an idempotent producer, a transaction that writes the output and commits the consumer offsets atomically, and a consumer reading with isolation.level=read_committed so aborted records are never published." width="100%"></figure>
+<ul>
+<li class=""><strong>The three ingredients</strong>, all of which must be present:
+<code>enable.idempotence=true</code> on the producer, a <strong>transaction</strong> that writes the
+output and commits the consumer offsets atomically, and
+<code>isolation.level=read_committed</code> on the consumer.</li>
+<li class=""><strong>The transaction is the load-bearing part.</strong> It is what makes the output
+write and the offset commit one atomic unit. Without it, &quot;exactly-once&quot;
+degenerates into at-least-once with an idempotent producer.</li>
+<li class=""><strong>The trap: <code>read_uncommitted</code> is the default, and it shows you aborted
+records.</strong> If a transaction aborts, its records are still physically in the
+log until the transaction markers are cleaned up, and a <code>read_uncommitted</code>
+consumer will read them and publish them. Set <code>isolation.level=read_committed</code>
+or your exactly-once pipeline will emit records you explicitly rolled back.</li>
+<li class=""><strong><code>read_committed</code> has a second consequence: the last stable offset.</strong> A
+consumer stops at the LSO. If a producer crashes mid-transaction and leaves
+the transaction open, consumers <strong>stall</strong> until <code>transaction.timeout.ms</code>
+(default 60 s) expires and the transaction is aborted. This is the &quot;my
+consumer mysteriously stopped&quot; incident, and it is usually a zombie
+transaction, not a slow consumer.</li>
+<li class=""><strong>The scope limit.</strong> Kafka&#x27;s exactly-once covers the Kafka-to-Kafka cycle.
+It does <strong>not</strong> make an external side effect exactly-once — a charge, an
+email, an HTTP call. Kafka cannot atomically commit an offset and a
+Postgres write. For those, use the <strong>outbox pattern</strong>: write the business
+row and the outbox row in one database transaction, and let a relay publish
+the outbox. An idempotency key on the downstream side remains the
+belt-and-braces.</li>
+<li class=""><strong>Kafka Streams&#x27; <code>processing.guarantee=exactly_once</code></strong> uses exactly this
+machinery: a transaction over the output topic and the offset commit, plus a
+changelog topic for the state stores. The changelog needs the same
+<code>replication.factor=3</code> and <code>min.insync.replicas=2</code> as everything else — a
+changelog with RF 1 destroys the guarantee it is there to provide.</li>
+<li class=""><strong>Kafka 4.4 adds transactional state stores</strong> (KIP-892): state stores can
+now participate in the transaction, enabled with
+<code>enable.transactional.statestores</code>, which defaults to <strong><code>false</code></strong>.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="schemas--the-contract-that-breaks-at-3-am">Schemas — the contract that breaks at 3 a.m.<a href="#schemas--the-contract-that-breaks-at-3-am" class="hash-link" aria-label="Schemas — the contract that breaks at 3 a.m.的直接链接" title="Schemas — the contract that breaks at 3 a.m.的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/schema-evolution.svg" alt="Schema evolution and the compatibility modes: backward, forward, full and none, showing which side can read which version and which changes each mode accepts." width="100%"></figure>
+<ul>
+<li class=""><strong>Kafka stores bytes.</strong> It never checks that your producer and your consumer
+agree on what those bytes mean. That is the entire reason a Schema Registry
+exists — and the reason &quot;it worked yesterday&quot; is not an argument.</li>
+<li class=""><strong>The compatibility modes:</strong>
+<ul>
+<li class=""><strong>BACKWARD</strong> — a consumer on the new schema can read data written with the
+old one. The right default when you control the consumers.</li>
+<li class=""><strong>FORWARD</strong> — a consumer on the old schema can read data written with the
+new one. The right default when <em>someone else</em> consumes your topic and
+will upgrade later.</li>
+<li class=""><strong>FULL</strong> — both directions. The strictest and the most disruptive.</li>
+<li class=""><strong>NONE</strong> — no checks. Which is how a breaking change reaches production.</li>
+</ul>
+</li>
+<li class=""><strong>What actually breaks:</strong> removing a field, renaming a field, or changing a
+field&#x27;s type. Adding a field <em>with a default</em> is fine under BACKWARD;
+making a field optional is BACKWARD-compatible only if the consumer can
+genuinely cope with it missing.</li>
+<li class=""><strong>Avro, Protobuf and JSON Schema</strong> all work. Pick one and enforce it.
+Protobuf&#x27;s own wire format tolerates more changes than the registry will
+let you through, so with Protobuf the registry <em>is</em> the compatibility
+enforcement — which is the point of using it.</li>
+<li class=""><strong>Register the schema in the same deploy as the code that produces it.</strong> A
+producer that starts writing v2 before the consumers are upgraded is the
+classic version-skew incident, and the registry&#x27;s compatibility check is
+what stops it — if you use it.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="kafka-connect-and-kafka-streams">Kafka Connect and Kafka Streams<a href="#kafka-connect-and-kafka-streams" class="hash-link" aria-label="Kafka Connect and Kafka Streams的直接链接" title="Kafka Connect and Kafka Streams的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/connect-streams.svg" alt="Kafka Connect moving data into and out of Kafka with source and sink connectors, and Kafka Streams running a topology inside an application with state stores and a changelog topic." width="100%"></figure>
+<ul>
+<li class=""><strong>Connect moves data in and out.</strong> A <em>source</em> connector reads an external
+system into a topic; a <em>sink</em> connector writes a topic to an external
+system. Two concerns dominate production work: the connector&#x27;s <strong>offset
+semantics</strong>, and the fact that a <strong>sink to an external database is
+at-least-once</strong> unless the connector supports idempotency or you build
+deduplication in yourself.</li>
+<li class=""><strong>Exactly-once for a source connector is opt-in and partial.</strong>
+<code>exactly.once.source.support</code> defaults to <strong><code>disabled</code></strong>; enabling it
+cluster-wide gives exactly-once only from the connectors that implement it.
+The rest silently stay at-least-once.</li>
+<li class=""><strong>Connect&#x27;s internal topics are created for you</strong> —
+<code>config.storage.topic</code>, <code>offset.storage.topic</code> and <code>status.storage.topic</code>,
+each with its own replication-factor setting
+(<code>config.storage.replication.factor</code>,
+<code>offset.storage.replication.factor</code>,
+<code>status.storage.replication.factor</code>). Those default to <strong>3</strong>, which is what
+you want; the trap is <code>-1</code>, which means &quot;use the broker&#x27;s
+<code>default.replication.factor</code> instead&quot; — and on a cluster where that is still
+<code>1</code>, your Connect offsets topic becomes a single point of failure that
+nobody is watching. Since 4.4,
+<code>internal.topics.automatic.creation.enable</code> (default <strong><code>true</code></strong>, KIP-1209)
+lets you turn the auto-creation off and pre-create those topics yourself.</li>
+<li class=""><strong>Connect&#x27;s REST API is an admin plane.</strong> It creates connectors, reads
+their configurations, and has historically leaked secrets.
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-116593</a> (configuration
+provider values exposed through the validation endpoint) and
+CVE-2026-115644 (an admin REST authentication bypass) are exactly this
+class of bug. Keep the REST API on a separate listener, behind
+authentication, and never publicly reachable.</li>
+<li class=""><strong>Streams is a library, not a service.</strong> It runs inside your application,
+with a state store on local disk (<code>state.dir</code>) that is a <em>cache of the
+changelog</em>, not the system of record. Size it for the working set.</li>
+<li class=""><strong>4.3.1 fixed a critical Kafka Streams RocksDB native memory leak</strong>
+(KAFKA-20616). If you run RocksDB state stores on 4.3.0, upgrade — this is
+the kind of fix that shows up as a slow OOM on a node you cannot explain.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="security-baseline">Security baseline<a href="#security-baseline" class="hash-link" aria-label="Security baseline的直接链接" title="Security baseline的直接链接" translate="no">​</a></h2>
+<ul>
+<li class=""><strong>Transport.</strong> TLS on every listener. <code>SSL</code> or <code>SASL_SSL</code>, never
+<code>PLAINTEXT</code> across a host boundary. SCRAM over plaintext is replayable
+(<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2024-56128</a>), so SCRAM
+belongs with TLS, not instead of it.</li>
+<li class=""><strong>Authentication.</strong> SASL/SCRAM-SHA-512, or OAUTHBEARER with a JWKS
+endpoint — <strong>and check that the JWKS endpoint is actually configured.</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-110985</a> is the case
+that should frighten you: with <code>sasl.oauthbearer.jwks.endpoint.url</code> unset,
+the broker <strong>silently</strong> falls back to a validator that does not verify the
+JWT signature, algorithm or issuer, and starts with no warning at all. A
+forged <code>alg:none</code> token becomes a full cluster takeover. Verify the URL is
+set, and that issuer and audience are validated
+(CVE-2026-110952).</li>
+<li class=""><strong>Authorization.</strong> The <code>StandardAuthorizer</code> with per-topic ACLs: one
+principal per application, <code>Read</code>/<code>Write</code>/<code>Describe</code>/<code>Create</code> on its own
+topics, <code>Read</code> on its own consumer group, <code>Describe</code> on the cluster.
+CVE-2026-41115 was an improper authorization check in
+<code>CONSUMER_GROUP_DESCRIBE</code> — review your group ACLs for least privilege.</li>
+<li class=""><strong>Run the broker as a low-privilege OS user.</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-112375</a> let an
+authenticated principal with <em>no</em> grants read arbitrary broker files and
+environment variables through <code>IncrementalAlterConfigs</code>. The fix is in
+4.2.2 / 4.3.2 / 4.4.0 — and the defence in depth is a broker process that
+simply cannot read your keystore.</li>
+<li class=""><strong>The October 2026 batch.</strong> Several CVEs were announced on <strong>28 October
+2026</strong> and fixed in <strong>4.2.2, 4.3.2 and 4.4.0</strong>, including broker
+out-of-memory amplification in request parsing that happens <em>before</em>
+authentication (CVE-2026-111108, CVE-2026-111115), unbounded allocation
+when decoding compressed batches (CVE-2026-114349), and unbounded allocations
+in Streams and client deserializers (CVE-2026-111551). If you are on 4.1.x,
+this is your upgrade.</li>
+<li class=""><strong>And one that upgrading alone does not fix.</strong> CVE-2026-114349&#x27;s mitigation
+is to set <strong><code>max.decompressed.message.bytes</code></strong> to a bounded value; its
+default is effectively unlimited (~2 GiB) for backward compatibility, so an
+upgraded broker is still exposed until you set it. A ~90-byte crafted
+compressed request can otherwise declare a 2 GiB body and OOM the broker —
+and on a broker started with <code>-XX:+ExitOnOutOfMemoryError</code> it terminates the
+JVM. Worse, in a compacted topic the crafted record kills the <strong>log
+cleaner</strong>, which is not restarted; with the default single cleaner thread,
+compaction then stops for the whole broker, including <code>__consumer_offsets</code>
+and <code>__transaction_state</code>, and the condition persists across restarts.</li>
+<li class=""><strong>The producer client bug worth knowing.</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-35554</a> (fixed in
+3.9.2, 4.0.2, 4.1.2, 4.2.0) was a buffer-pool race that could deliver a
+message to the <strong>wrong topic</strong> with no error reported at all. That is a
+correctness bug, not a security one, and it is silent.</li>
+<li class=""><strong>Client libraries ship separately.</strong> <code>kafka-clients</code> is what your
+application actually runs, and several 2026 CVEs are client-side. Keep the
+client version in step with the broker.</li>
+<li class=""><strong>Log level is a security setting.</strong> The <code>NetworkClient</code> component logs
+entire requests and responses at <code>DEBUG</code> — including <code>SaslAuthenticate</code>
+payloads (CVE-2026-33558). Keep it at <code>INFO</code>.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="observability-and-troubleshooting">Observability and troubleshooting<a href="#observability-and-troubleshooting" class="hash-link" aria-label="Observability and troubleshooting的直接链接" title="Observability and troubleshooting的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/lag-debugging.svg" alt="A debugging order for consumer lag: check whether the consumer is alive, whether the lag is on one partition or all of them, whether the producer is throttling, and whether the broker is the bottleneck on disk or network." width="100%"></figure>
+<ul>
+<li class=""><strong>Consumer lag is the headline metric.</strong>
+<code>kafka-consumer-groups.sh --describe --group &lt;g&gt;</code> shows <code>CURRENT-OFFSET</code>,
+<code>LOG-END-OFFSET</code> and <code>LAG</code> per partition. The <em>shape</em> of the lag tells you
+the cause: an <strong>evenly spread</strong> lag is a throughput problem; a lag
+<strong>concentrated in one partition</strong> is a hot key, a stuck consumer, or a
+partition whose leader is degraded.</li>
+<li class=""><strong>Work the four questions in order:</strong>
+<ol>
+<li class="">Is the consumer running at all? (A group with no live members shows lag
+growing on every partition.)</li>
+<li class="">Is it one partition or all of them? (One partition → hot key or a
+partitioned outage. All of them → throughput or the producer.)</li>
+<li class="">Is the <strong>producer</strong> the bottleneck? (<code>RecordQueueTimeAvgMs</code>, the
+<code>buffer-available</code> gauge, the record reject rate.)</li>
+<li class="">Is the <strong>broker</strong> the bottleneck? (Request handler idle %, network
+processor idle %, log flush latency, disk I/O wait.)</li>
+</ol>
+</li>
+<li class=""><strong>Watch producer throttling.</strong> If the broker is throttling producers
+(the quota or the <code>produce</code> throttle), adding consumer capacity changes
+nothing at all. Look at the difference between the record send rate and the
+record reject rate.</li>
+<li class=""><strong>Watch <code>UnderReplicatedPartitions</code> and <code>OfflinePartitionsCount</code>.</strong> A
+non-zero URP means the ISR is degraded — and with
+<code>min.insync.replicas=2</code> it also means writes are being rejected right now.</li>
+<li class=""><strong>The three latencies that explain most &quot;Kafka got slow&quot;:</strong>
+<code>request-latency</code> (p99 of <code>Produce</code> and <code>Fetch</code>), <code>log-flush-latency-ms</code>
+(disk), and GC pause time. If you only have three dashboards, those are
+them.</li>
+<li class=""><strong>The CLIs worth memorising:</strong> <code>kafka-cluster.sh api-versions</code> (replaces the
+deprecated <code>kafka-broker-api-versions.sh</code>), <code>kafka-consumer-groups.sh --describe</code>, <code>kafka-topics.sh --describe --under-replicated-partitions</code>, and
+<code>kafka-producer-perf-test.sh</code> — which in 4.4 gained <code>--record-key-range</code>
+and <code>--key-distribution</code>, so you can <em>reproduce</em> a key skew instead of
+guessing at it.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="running-kafka-under-kubernetes">Running Kafka under Kubernetes<a href="#running-kafka-under-kubernetes" class="hash-link" aria-label="Running Kafka under Kubernetes的直接链接" title="Running Kafka under Kubernetes的直接链接" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="/img/kafka/k8s-brokers.svg" alt="Running Kafka on Kubernetes: a StatefulSet with one volume per broker, a heap sized well below the pod limit so the page cache can do its work, and an odd-sized KRaft controller quorum spread across zones." width="100%"></figure>
+<p>A Kafka broker is a <strong>stateful, disk-bound</strong> workload, and the Kubernetes
+mistakes are specific:</p>
+<ul>
+<li class=""><strong>StatefulSet, one PVC per broker, <code>local</code> storage class.</strong> The page cache
+is the broker&#x27;s buffer; it must not live on a network volume.</li>
+<li class=""><strong>Size the heap well below the pod limit.</strong> Kafka is designed to use the
+OS page cache. The long-standing convention is roughly 6 GiB of heap on a
+24 GiB machine — the rest is page cache, and the page cache is what makes
+Kafka fast. A heap sized to the pod limit pushes the page cache out and
+turns every read into disk I/O.</li>
+<li class=""><strong>The KRaft controllers are the metadata quorum.</strong> An odd number (3 or 5),
+spread across zones, with their own storage and their own
+<code>controller.quorum.voters</code> — or <code>controller.quorum.bootstrap.servers</code> for a
+dynamic quorum. They are small processes and they are <em>the</em> quorum: losing
+two of three is a cluster-wide outage. Since 4.4 they can be unregistered
+(KIP-1312) rather than scaled down.</li>
+<li class=""><strong>The storage-format trap (KIP-1170).</strong> Since 4.4, a storage directory
+formatted by <code>kafka-storage</code> is <strong>not forward-compatible</strong>: the broker must
+be the same version as, or newer than, the tool that formatted it,
+<em>regardless of</em> the <code>--release-version</code> you passed at format time. Two
+practical consequences: <strong>you cannot roll a broker back</strong> below the version
+that formatted its directory, and you cannot use a newer <code>kafka-storage</code> to
+format a directory for an older broker. Format with the version you will
+actually run.</li>
+<li class=""><strong>Graceful shutdown is not optional.</strong> A broker should leave the ISR and
+move its partition leaders away before the pod is killed. Without a
+<code>preStop</code> hook and enough termination grace, every rolling deploy creates an
+under-replicated partition — and with <code>min.insync.replicas=2</code>, a burst of
+rejected writes that looks exactly like a broker outage.</li>
+<li class=""><strong>Anti-affinity and topology spread.</strong> Brokers on distinct nodes, and the
+controllers more so than the brokers.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="a-senior-design-framework">A senior design framework<a href="#a-senior-design-framework" class="hash-link" aria-label="A senior design framework的直接链接" title="A senior design framework的直接链接" translate="no">​</a></h2>
+<p>For almost any Kafka architecture question, answer in this order — it is the
+difference between &quot;we use Kafka&quot; and a design that survives production:</p>
+<ol>
+<li class=""><strong>Requirement &amp; delivery guarantee</strong> (at-least-once? exactly-once? what is
+the RPO, and what is the <em>business</em> cost of a duplicate?)</li>
+<li class=""><strong>Topic &amp; partition design</strong> (count, key scheme, how it grows)</li>
+<li class=""><strong>Record schema &amp; compatibility mode</strong></li>
+<li class=""><strong>Producer configuration</strong> (acks, idempotence, transactions, batching,
+limits)</li>
+<li class=""><strong>Replication &amp; durability</strong> (RF, <code>min.insync.replicas</code>,
+<code>unclean.leader.election.enable</code>)</li>
+<li class=""><strong>Consumer group &amp; assignment</strong> (group id, protocol, assignor, static
+membership)</li>
+<li class=""><strong>Offset management &amp; side-effect idempotency</strong> (commit order, outbox,
+dedupe keys)</li>
+<li class=""><strong>Retention &amp; storage</strong> (time and size, compaction, tiered storage)</li>
+<li class=""><strong>Security &amp; isolation</strong> (TLS, SASL, ACLs, one principal per application)</li>
+<li class=""><strong>Capacity &amp; failure behaviour</strong> (hot keys, rebalance storms, broker loss,
+disk pressure)</li>
+<li class=""><strong>Observability &amp; runbooks</strong> (lag, URP, throttling, alerts)</li>
+</ol>
+<p>Five rules worth memorizing:</p>
+<ul>
+<li class=""><strong>Order is per partition.</strong> Everything else is inference.</li>
+<li class=""><strong><code>acks=all</code> without <code>min.insync.replicas</code> is not durability</strong> — it is a
+latency setting.</li>
+<li class=""><strong>Commit the offset <em>after</em> the side effect.</strong> A duplicate is recoverable; a
+silent loss is not.</li>
+<li class=""><strong>Kafka&#x27;s exactly-once stops at the Kafka boundary.</strong> External effects need
+an outbox and an idempotency key.</li>
+<li class=""><strong>Partition count and key scheme are one-shot decisions.</strong> They are the
+hardest things to change later, and the easiest to get wrong early.</li>
+</ul>
+<hr>
+<p>Kafka 4.4 is a better Kafka than the one you started with: KRaft-only,
+transactions everywhere, share groups with dead-letter queues, a new consumer
+protocol, and a security posture that got a great deal of attention in October
+2026. None of it changes the physics. A partition is still a single ordered log
+on a single leader. An offset still points at a position in a log that
+retention is allowed to delete. A consumer that stops polling still loses its
+partitions. A producer that retries still duplicates.</p>
+<p>The teams that run Kafka well are not the ones who memorised the defaults —
+they are the ones who decided <strong>what the guarantee was</strong>, <strong>which partition the
+key lands in</strong>, <strong>what happens when the consumer is slow</strong>, and <strong>what happens
+when the write is retried</strong>, before the traffic arrived.</p>
+<p><strong>Design the guarantee, not just the pipeline.</strong></p></div><footer class="docusaurus-mt-lg"><div class="row margin-top--sm theme-blog-footer-edit-meta-row"><div class="col"><b>标签：</b><ul class="tags_jXut padding--none margin-left--sm"><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/kafka">kafka</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/kafka-4">kafka-4</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/event-streaming">event-streaming</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/distributed-systems">distributed-systems</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/producer">producer</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/consumer-groups">consumer-groups</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/exactly-once">exactly-once</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/backend">backend</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/production">production</a></li><li class="tag_QGVx"><a rel="tag" class="tag_zVej tagRegular_sFm0" href="/zh-CN/blog/tags/deep-dive">deep-dive</a></li></ul></div></div><div class="row margin-top--sm theme-blog-footer-edit-meta-row"><div class="col noPrint_WFHX"><a href="https://github.com/whereq/whereq.github.io-docusaurus/tree/main/blog/Kafka-Production-Deep-Dive.mdx" target="_blank" rel="noopener noreferrer" class="theme-edit-this-page"><svg fill="currentColor" height="20" width="20" viewBox="0 0 40 40" class="iconEdit_Z9Sw" aria-hidden="true"><g><path d="m34.5 11.7l-3 3.1-6.3-6.3 3.1-3q0.5-0.5 1.2-0.5t1.1 0.5l3.9 3.9q0.5 0.4 0.5 1.1t-0.5 1.2z m-29.5 17.1l18.4-18.5 6.3 6.3-18.4 18.4h-6.3v-6.2z"></path></g></svg>编辑此页</a></div><div class="col lastUpdated_JAkA"></div></div></footer></article><div style="margin-top:2rem;padding-top:2rem;border-top:1px solid rgba(245, 166, 35, 0.15)"></div><nav class="pagination-nav docusaurus-mt-lg" aria-label="博文分页导航"><a class="pagination-nav__link pagination-nav__link--prev" href="/zh-CN/blog/Kafka-Production-Deep-Dive-CN"><div class="pagination-nav__sublabel">较新一篇</div><div class="pagination-nav__label">Kafka 生产实战 —— 面向 Kafka 4.4 的深度指南：持久性、顺序性、消费者组，以及那些等着你的坑</div></a><a class="pagination-nav__link pagination-nav__link--next" href="/zh-CN/blog/Redis-Production-Deep-Dive-CN"><div class="pagination-nav__sublabel">较旧一篇</div><div class="pagination-nav__label">Redis 生产实战 —— 面向 Redis 8 的深度指南：集群内幕、热键、大键，以及为故障而设计</div></a></nav></main><div class="col col--2"><div class="tableOfContents_bqdL thin-scrollbar"><ul class="table-of-contents table-of-contents__left-border"><li><a href="#what-kafka-44-actually-is-and-why-the-defaults-moved-under-you" class="table-of-contents__link toc-highlight">What &quot;Kafka 4.4&quot; actually is (and why the defaults moved under you)</a></li><li><a href="#the-mental-model" class="table-of-contents__link toc-highlight">The mental model</a><ul><li><a href="#topic-partition-offset-segment" class="table-of-contents__link toc-highlight">Topic, partition, offset, segment</a></li></ul></li><li><a href="#the-producer--where-durability-is-actually-decided" class="table-of-contents__link toc-highlight">The producer — where durability is actually decided</a></li><li><a href="#partitioning-keying-and-the-hot-partition" class="table-of-contents__link toc-highlight">Partitioning, keying, and the hot partition</a></li><li><a href="#replication-the-isr-and-the-durability-knob" class="table-of-contents__link toc-highlight">Replication, the ISR, and the durability knob</a></li><li><a href="#consumer-groups-rebalancing-and-the-classic-footgun" class="table-of-contents__link toc-highlight">Consumer groups, rebalancing, and the classic footgun</a></li><li><a href="#offsets--where-the-data-actually-disappears" class="table-of-contents__link toc-highlight">Offsets — where the data actually disappears</a></li><li><a href="#retention-storage-and-tiered-storage" class="table-of-contents__link toc-highlight">Retention, storage, and tiered storage</a></li><li><a href="#exactly-once--and-the-trap-inside-it" class="table-of-contents__link toc-highlight">Exactly-once — and the trap inside it</a></li><li><a href="#schemas--the-contract-that-breaks-at-3-am" class="table-of-contents__link toc-highlight">Schemas — the contract that breaks at 3 a.m.</a></li><li><a href="#kafka-connect-and-kafka-streams" class="table-of-contents__link toc-highlight">Kafka Connect and Kafka Streams</a></li><li><a href="#security-baseline" class="table-of-contents__link toc-highlight">Security baseline</a></li><li><a href="#observability-and-troubleshooting" class="table-of-contents__link toc-highlight">Observability and troubleshooting</a></li><li><a href="#running-kafka-under-kubernetes" class="table-of-contents__link toc-highlight">Running Kafka under Kubernetes</a></li><li><a href="#a-senior-design-framework" class="table-of-contents__link toc-highlight">A senior design framework</a></li></ul></div></div></div></div></div><footer class="theme-layout-footer footer footer--dark"><div class="container container-fluid"><div class="footer__bottom text--center"><div class="footer__copyright">Copyright © 2026 WhereQ Inc. · <a href="/privacy">Privacy Policy</a></div></div></div></footer></div>
+</body>
+</html>

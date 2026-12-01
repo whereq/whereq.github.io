@@ -4,10 +4,1068 @@
         <title>WhereQ Blog</title>
         <link>https://whereq.github.io/blog</link>
         <description>WhereQ Blog</description>
-        <lastBuildDate>Mon, 30 Nov 2026 00:00:00 GMT</lastBuildDate>
+        <lastBuildDate>Tue, 01 Dec 2026 00:00:00 GMT</lastBuildDate>
         <docs>https://validator.w3.org/feed/docs/rss2.html</docs>
         <generator>https://github.com/jpmonette/feed</generator>
         <language>en</language>
+        <item>
+            <title><![CDATA[Kafka 生产实战 —— 面向 Kafka 4.4 的深度指南：持久性、顺序性、消费者组，以及那些等着你的坑]]></title>
+            <link>https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN</link>
+            <guid>https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN</guid>
+            <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+            <description><![CDATA[多数被归咎于 Kafka 的故障，其实并不是 Kafka 弄丢了数据。真相往往是这样：]]></description>
+            <content:encoded><![CDATA[<p>多数被归咎于 Kafka 的故障，其实并不是 Kafka 弄丢了数据。真相往往是这样：
+一个生产者把写入确认给了身后没有任何同步副本的 leader；一个消费者在两次
+<code>poll()</code> 之间待得太久，于是在处理批次的中途被踢出了它的消费者组；一个 topic
+因为没人关掉 <code>auto.create.topics.enable</code>，被自动创建成只有一个分区、一个副本；
+或者一条号称"恰好一次"的流水线，其实是"至少一次"外面贴了一层幂等生产者。
+Kafka 并不难用。它只是很容易被<em>用错</em>——而那些保护笔记本的默认值，正是
+凌晨三点让你丢数据的那些。</p>
+<p>这是一篇对照<strong>最新稳定版 Kafka —— 4.4.0</strong>（2026 年 10 月 22 日发布）写的
+深度指南。它走遍整个面：日志模型、生产者持久性、分区与顺序、复制与 ISR、
+消费者组与再均衡、位点与保留策略、恰好一次、Schema、Connect 与 Streams、
+安全，以及排障清单。每张图都是承重件；文字只是把它们连起来。</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="kafka-44-到底是什么以及那些默认值为什么在你脚下动了">"Kafka 4.4" 到底是什么（以及那些默认值为什么在你脚下动了）<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#kafka-44-%E5%88%B0%E5%BA%95%E6%98%AF%E4%BB%80%E4%B9%88%E4%BB%A5%E5%8F%8A%E9%82%A3%E4%BA%9B%E9%BB%98%E8%AE%A4%E5%80%BC%E4%B8%BA%E4%BB%80%E4%B9%88%E5%9C%A8%E4%BD%A0%E8%84%9A%E4%B8%8B%E5%8A%A8%E4%BA%86" class="hash-link" aria-label="Direct link to &quot;Kafka 4.4&quot; 到底是什么（以及那些默认值为什么在你脚下动了）" title="Direct link to &quot;Kafka 4.4&quot; 到底是什么（以及那些默认值为什么在你脚下动了）" translate="no">​</a></h2>
+<p>在讲内幕之前，先说当前版本里五个会影响生产决策的事实：</p>
+<ul>
+<li class=""><strong>Kafka 只剩 KRaft。</strong> ZooKeeper 在 <strong>4.0</strong>（2025 年 3 月 18 日）被移除。
+没有迁移要做，没有 <code>zookeeper.connect</code> 要清理，也不存在"我们还在用老
+broker"这种借口。<code>node.id</code> 取代了 <code>broker.id</code>，元数据日志由
+<code>kafka-storage</code> 工具准备。</li>
+<li class=""><strong>发布节奏是每年三个版本</strong>，大约每四个月一个。当前受支持的分支是
+<strong>4.4.0</strong>（2026-10-22）、<strong>4.3.2</strong>（2026-10-23）和 <strong>4.2.2</strong>
+（2026-09-29）。官方说明是"只为受支持的版本按需发布补丁版"——所以补丁线
+才是<em>修数据丢失</em>的地方，而不是发新功能的地方。</li>
+<li class=""><strong>4.4.0 相对 4.3.0 带来了 25 个 KIP 和 963 次提交。</strong> 其中影响生产行为的
+有：<strong>KIP-1170</strong>（由 <code>kafka-storage</code> 格式化出来的存储目录不再向前兼容——
+broker 的版本必须与格式化它的 <code>kafka-storage</code> 工具相同或更新，<em>与你当初
+传的</em> <code>--release-version</code>*无关）；<strong>KIP-1191</strong>（share group 的死信队列，
+需要 <code>share.version=2</code>）；<strong>KIP-909</strong>（<code>bootstrap.resolve.timeout.ms</code>，让
+客户端在 DNS 解析失败后能重新解析 <code>bootstrap.servers</code>）；<strong>KIP-1319</strong>
+（<code>TxnOffsetCommit</code> v6 携带 topic ID 和细粒度错误码）；<strong>KIP-1312</strong>
+（controller 可以被注销）；<strong>KIP-1241</strong>（分层存储的
+<code>remote.copy.lag.bytes</code> / <code>.ms</code>）；<strong>KIP-1242</strong>（现在能检测出被发错路的
+客户端连接）；<strong>KIP-1220</strong>（<code>kafka-cluster.sh api-versions</code> 取代了已废弃的
+<code>kafka-broker-api-versions.sh</code>）。</li>
+<li class=""><strong>Kafka 5.0 已经在废弃一些东西。</strong> <code>broker.id</code>（<strong>KIP-1232</strong>）、
+<code>ClientQuotaCallback#updateClusterMetadata</code> 方法，以及剩余的基于 Yammer
+的 classic group 指标（<strong>KIP-1301</strong>）都被标记为将移除。如果你的 runbook
+里还写着 <code>broker.id</code>，那它已经在借用不该借的时间了。</li>
+<li class=""><strong>4.x 线上的补丁版本不是装饰。</strong> 4.3.2 修复了分层存储里的<strong>两个潜在数据
+丢失问题</strong>——按大小保留与时间索引截断，外加一批依赖 CVE。4.3.1 修复了一个
+<strong>关键的 Kafka Streams RocksDB 原生内存泄漏</strong>（KAFKA-20616）。</li>
+</ul>
+<p>本文的版本与日期对照
+<a href="https://kafka.apache.org/community/downloads/" target="_blank" rel="noopener noreferrer" class="">kafka.apache.org</a> 与项目的
+发布说明和升级指南核对；请把 <code>4.4.0</code> 当作"写作时的当前版本"，并以你的
+发行版为准。</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="心智模型">心智模型<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E5%BF%83%E6%99%BA%E6%A8%A1%E5%9E%8B" class="hash-link" aria-label="Direct link to 心智模型" title="Direct link to 心智模型" translate="no">​</a></h2>
+<p>Kafka 是一个<strong>分布式、分区化、多副本的只追加日志</strong>。三条推论立刻成立，而本文
+的每一个坑都是其中某一条的必然结果：</p>
+<ol>
+<li class=""><strong>顺序是分区内的。</strong> 不是 topic 内的。跨整个 topic 的全局顺序并不存在，
+靠调参也造不出来。</li>
+<li class=""><strong>一条记录只活到它被保留为止。</strong> Kafka 不是数据库。没有 <code>UPDATE</code>，也没有
+对一条记录的 <code>DELETE</code>——只有位点在移动，以及段在消失。</li>
+<li class=""><strong>一切都是重试。</strong> 网络会坏，broker 会重启，客户端会重试。所以设计问题
+永远不是"会不会失败"，而是"<strong>重复的那条会怎样？</strong>"</li>
+</ol>
+<p>在设计评审里，请退休"Kafka 提供恰好一次投递"这句话。Kafka 默认给你<strong>至少
+一次</strong>；只有在<strong>开启幂等生产者、使用事务、并以
+<code>isolation.level=read_committed</code> 读取</strong>这三件事同时做到时，它才会给你
+<strong>Kafka 到 Kafka 的读-处理-写循环</strong>上的恰好一次。其余一切都是至少一次，
+而<em>你的</em>副作用必须幂等。</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="topicpartitionoffsetsegment">Topic、partition、offset、segment<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#topicpartitionoffsetsegment" class="hash-link" aria-label="Direct link to Topic、partition、offset、segment" title="Direct link to Topic、partition、offset、segment" translate="no">​</a></h3>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/log-anatomy.svg" alt="Kafka 日志的解剖：名为 orders 的 topic 有三个分区，每个分区是一行按 offset 编号的记录，同一分区内的记录共享同一个 key。名为 billing 的消费者组读取它们：一个成员拥有分区 0 和 1，另一个拥有分区 2。位点存放在压缩过的内部 topic __consumer_offsets 里，顺序只在分区内保证，跨 topic 永不保证。" width="100%"></figure>
+<table><thead><tr><th>术语</th><th>它到底是什么</th></tr></thead><tbody><tr><td><strong>Topic</strong></td><td>一个有名字的逻辑流。它不是装数据的容器——而是一组分区之上的名字。</td></tr><tr><td><strong>Partition</strong></td><td>并行度的单位，<em>也是</em>顺序的单位。一条有序日志、一个 leader、N−1 个 follower。</td></tr><tr><td><strong>Offset</strong></td><td><strong>某一个分区内部</strong>的位置。<code>orders-3@1024</code> 表示分区 3、位置 1024。它不是全局 id。</td></tr><tr><td><strong>Segment</strong></td><td>一个分区的日志在磁盘上的一段（<code>log.segment.bytes</code>，默认 1 GiB）。保留策略删的是整段。</td></tr><tr><td><strong>Replication factor</strong></td><td>每个分区存在多少份拷贝，含 leader 本身。RF=3 意味着三份。</td></tr><tr><td><strong>Consumer group</strong></td><td>一组把某 topic 的分区瓜分给自己的消费者。一个分区，一个归属者。</td></tr></tbody></table>
+<p>值得背下来的一句话：<strong>分区是一条日志，位点是这条日志里的一个位置，消费者组
+是一组把日志分掉给彼此的读者。</strong></p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="生产者--持久性真正被决定的地方">生产者 —— 持久性真正被决定的地方<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E7%94%9F%E4%BA%A7%E8%80%85--%E6%8C%81%E4%B9%85%E6%80%A7%E7%9C%9F%E6%AD%A3%E8%A2%AB%E5%86%B3%E5%AE%9A%E7%9A%84%E5%9C%B0%E6%96%B9" class="hash-link" aria-label="Direct link to 生产者 —— 持久性真正被决定的地方" title="Direct link to 生产者 —— 持久性真正被决定的地方" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/producer-durability.svg" alt="生产者持久性阶梯：acks=0 是没有任何确认的消防水管，acks=1 只等 leader，acks=all 等所有同步副本；在其之上，幂等生产者加上事务提供恰好一次。" width="100%"></figure>
+<p>多数"Kafka 丢了我那条消息"的事故，只由三个设置决定，其余一概无关。以下是 4.x
+的生产者默认值，其中好几条与旧 runbook 里写的已经不同：</p>
+<table><thead><tr><th>设置</th><th>4.x 默认值</th><th>含义</th></tr></thead><tbody><tr><td><code>acks</code></td><td><code>all</code></td><td>等整个同步副本集合。3.0 起。</td></tr><tr><td><code>enable.idempotence</code></td><td><code>true</code></td><td>每个 producer session、每个分区只留一份。3.0 起。</td></tr><tr><td><code>max.in.flight.requests.per.connection</code></td><td><code>5</code></td><td>在途不超过 5 时顺序得以保持。</td></tr><tr><td><code>retries</code></td><td><code>Integer.MAX_VALUE</code></td><td>开启幂等时。</td></tr><tr><td><code>linger.ms</code></td><td><code>5</code></td><td><strong>4.0 起从 <code>0</code> 改成 <code>5</code></strong>——生产者现在会主动等 5 ms 凑批。</td></tr><tr><td><code>batch.size</code></td><td><code>16384</code></td><td>每分区每批的字节数，<em>压缩之前</em>。</td></tr><tr><td><code>buffer.memory</code></td><td><code>33554432</code></td><td>32 MB 累加器，<strong>每个 producer 实例一份</strong>。</td></tr><tr><td><code>compression.type</code></td><td><code>none</code></td><td></td></tr><tr><td><code>delivery.timeout.ms</code></td><td><code>120000</code></td><td>一条记录的重试总预算，含重试。</td></tr><tr><td><code>request.timeout.ms</code></td><td><code>30000</code></td><td></td></tr><tr><td><code>max.block.ms</code></td><td><code>60000</code></td><td>缓冲区满时 <code>send()</code> 最多阻塞多久。</td></tr><tr><td><code>partitioner.class</code></td><td>未设置</td><td>使用内置分区器。<code>DefaultPartitioner</code> 与 <code>UniformStickyPartitioner</code> 在 <strong>4.0 已被移除</strong>。</td></tr></tbody></table>
+<p>现在说会咬人的地方：</p>
+<ul>
+<li class=""><strong><code>acks=all</code> 本身并不是持久性。</strong> 它的意思是"等当前 ISR 里的每个副本"。
+如果 ISR 已经缩到一个副本，<code>acks=all</code> 就是等一个副本——那只是多了几步的
+<code>acks=1</code>。把它变成保证的是 topic 上的 <strong><code>min.insync.replicas=2</code></strong>，而它
+的作用是在 ISR 太小的时候<strong>拒绝</strong>这次写入。拒绝是响亮的、可重试的；静默
+丢失两者都不是。</li>
+<li class=""><strong><code>acks=0</code> 是消防水管。</strong> 完全没有确认，<code>RecordMetadata.offset</code> 是 <code>-1</code>，
+你无法知道写入到底发生没有。它适合你丢得起的指标和遥测，不适合其它任何
+东西。</li>
+<li class=""><strong><code>enable.idempotence=true</code> 不是魔法词。</strong> 它要求 <code>acks=all</code>、
+<code>retries &gt; 0</code> 且 <code>max.in.flight ≤ 5</code>；如果你设了冲突的值，客户端会
+<em>静默地</em>关闭幂等。它保证的是每个 producer session 每个分区一份——它
+<strong>不</strong>跨 producer 重启去重，也<strong>不</strong>提供跨分区的顺序。</li>
+<li class=""><strong><code>linger.ms</code> 在 4.0 从 0 变成了 5。</strong> 你的生产者现在默认最多等 5 ms 凑批。
+吞吐上去了，尾延迟也上去最多 5 ms。如果升级到 4.0 之后延迟 SLO 变了，
+原因就在这里。</li>
+<li class=""><strong><code>max.block.ms=60000</code> 是那个会阻塞你线程的设置。</strong> 累加器一旦被填满——
+broker 卡顿、网络变慢、单条记录过大——<code>send()</code> 就会阻塞最长一分钟，然后
+抛出 <code>TimeoutException</code>。一次长时间 GC 或一个分区故障，就变成了请求线程
+上的背压。</li>
+<li class=""><strong><code>delivery.timeout.ms=120000</code> 框住了整个重试预算。</strong> 它到期时记录被判为
+失败——而那条记录<strong>可能已经在日志里</strong>。一次盲目重试就多出一份。</li>
+<li class=""><strong>比 <code>batch.size</code> 大的记录会拿到自己独立的、不可池化的分配。</strong> 热路径上
+一条超大的记录，是撑爆 <code>buffer.memory</code> 的经典方式。</li>
+</ul>
+<blockquote>
+<p><strong>资深细节：</strong> 生产者的 <code>buffer.memory</code> 是<em>客户端</em>预算。一个 32 MB 缓冲、
+200 个实例的集群，就是 6.4 GB 的客户端内存——broker 看不到、也无法回收
+的内存。</p>
+</blockquote>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="分区键以及热分区">分区、键，以及热分区<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E5%88%86%E5%8C%BA%E9%94%AE%E4%BB%A5%E5%8F%8A%E7%83%AD%E5%88%86%E5%8C%BA" class="hash-link" aria-label="Direct link to 分区、键，以及热分区" title="Direct link to 分区、键，以及热分区" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/partition-keying.svg" alt="一条记录的 key 如何决定分区：key 被哈希后对分区数取模，这正是按 key 保序的来源；同一套机制也让热 key 全部落到一个分区和一个 broker 上。" width="100%"></figure>
+<ul>
+<li class=""><strong>带 key 时</strong>，内置分区器对它做哈希（murmur2）再对分区数取模。同一个 key
+→ 同一个分区 → <strong>按 key 保序</strong>。这就是全部的顺序保证，它是哈希的副产品，
+而不是另一个独立功能。</li>
+<li class=""><strong>不带 key 时</strong>，内置的 sticky 分区器会把记录一直发往同一个分区，直到凑够
+一个批次的字节数才换。对吞吐很好，顺序为零。</li>
+<li class=""><strong>分区数是一次性决定。</strong> 你可以加分区，但永远不能删；而不重写数据，你
+也无法把已有 key 改映射到别的分区。键的设计方案——同样如此。这两样是上线
+之后最难改的东西。</li>
+<li class=""><strong>热分区</strong>是经典的扩展性故障：一个 key、一个客户、一台设备、一个租户，
+占了大部分流量。这个 key 的所有数据都落到同一个分区、同一个 broker，那个
+broker 就成了瓶颈，而它的消费延迟就成了整个组的消费延迟。加分区分<strong>帮不上</strong>
+一个已经存在的热 key；加 broker 也一样。<!-- -->
+<ul>
+<li class="">当业务允许时对 key 做子分片（<code>customerId</code> → <code>customerId + ":" + hash % 16</code>）
+——但要明白你是在用"按 key 保序"换"分布"，而且前提是消费者不需要按 key
+的顺序。</li>
+<li class="">当那个 key 确实是实体身份、且量无法削减时，把 topic 拆开。</li>
+<li class="">还要盯住二阶效应：热分区同时也是热<em>消费者</em>——一个消费者只拥有一个
+分区，只能串行处理它。两个热分区需要两个消费者，不是一个。</li>
+</ul>
+</li>
+<li class=""><strong><code>auto.create.topics.enable</code> 默认 <code>true</code>，<code>num.partitions</code> 默认 <code>1</code>，
+<code>default.replication.factor</code> 默认 <code>1</code>。</strong> 这三个默认值合在一起意味着：一个
+拼错的 topic 名会悄悄创建一个单分区、单副本的 topic——没有冗余、没有并行、
+没有告警，而且这个 topic 之后还不能靠加分区来补救。<strong>显式创建 topic，并把
+<code>auto.create.topics.enable</code> 设为 <code>false</code>。</strong></li>
+</ul>
+<p>一行话说完定容：分区数 ≈（目标吞吐 ÷ 单分区的舒适吞吐），向上取整，然后检查
+每 broker 的分区数——几百个分区的 broker，在 controller 与消费者组协调上
+付出的代价比它换来的更多。</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="复制isr以及那个持久性旋钮">复制、ISR，以及那个持久性旋钮<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E5%A4%8D%E5%88%B6isr%E4%BB%A5%E5%8F%8A%E9%82%A3%E4%B8%AA%E6%8C%81%E4%B9%85%E6%80%A7%E6%97%8B%E9%92%AE" class="hash-link" aria-label="Direct link to 复制、ISR，以及那个持久性旋钮" title="Direct link to 复制、ISR，以及那个持久性旋钮" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/replication-isr.svg" alt="一个分区的三份拷贝：leader 与两个 follower，in-sync replica 集合，min.insync.replicas 阈值在集合过小时拒绝写入，以及必须保持关闭的 unclean leader election。" width="100%"></figure>
+<ul>
+<li class=""><strong>Leader 与 follower。</strong> 每个分区恰好有一个 leader。写入走 leader，follower
+从 leader 拉取。只有 leader 为该分区提供读与写。</li>
+<li class=""><strong>ISR 是健康度指标。</strong> 同步副本集合是那些已经跟上的副本。落后超过
+<code>replica.lag.time.max.ms</code>（30 秒）的 follower 会被<em>移出</em> ISR——它没死，
+只是落后了，追上之后会重新加入。</li>
+<li class=""><strong><code>min.insync.replicas</code> 才是持久性旋钮，而它的默认值是 <code>1</code>。</strong> 在 RF=3、
+<code>min.insync.replicas=2</code> 下，同步副本少于两个时写入会被拒绝。这把一个静默的
+数据丢失窗口，换成了一次响亮的、可重试的错误——这正是你想要的。而在默认
+值 <code>1</code> 下你毫无保护：<code>acks=all</code> 会乐于在只剩一个副本时成功。</li>
+<li class=""><strong><code>unclean.leader.election.enable</code> 默认 <code>false</code>。保持它 false。</strong> 打开它会
+允许一个落后的 follower 当选 leader，于是它可以提供陈旧数据，并静默丢掉
+老 leader 有而它没有的记录。它是"用静默损坏换可用性"的开关，打开它意味着
+你接受自己愿意丢掉什么。</li>
+<li class=""><strong>ELR（eligible leader replicas，KIP-966）</strong> 自 4.1 起对新集群默认开启。
+掉出 ISR 但仍足够接近的 follower 会留在<em>候选</em>集合里，于是故障切换不必
+提拔一个严重落后的副本。留意它的副作用：ELR 启用后，你设在 <strong>broker 级</strong>
+的 <code>min.insync.replicas</code> 会被移除，它变成一个<strong>集群级</strong>设置——请确认你的
+值究竟落在哪里。</li>
+</ul>
+<p>那个微妙的点，值得说两遍：<strong>leader 完全健康的同时，ISR 也可能已经退化。</strong>
+<code>acks=all</code> 等的是<em>当前</em>的 ISR，所以如果 ISR 只剩一个副本，<code>acks=all</code> 会很快
+返回，而持久性已经没了。这就是为什么 <code>min.insync.replicas</code> 才是真正编码你
+持久性要求的那个设置——也为什么它必须按 topic 设置，而不只是按集群设置。</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="消费者组再均衡以及那个经典坑">消费者组、再均衡，以及那个经典坑<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E6%B6%88%E8%B4%B9%E8%80%85%E7%BB%84%E5%86%8D%E5%9D%87%E8%A1%A1%E4%BB%A5%E5%8F%8A%E9%82%A3%E4%B8%AA%E7%BB%8F%E5%85%B8%E5%9D%91" class="hash-link" aria-label="Direct link to 消费者组、再均衡，以及那个经典坑" title="Direct link to 消费者组、再均衡，以及那个经典坑" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/consumer-rebalance.svg" alt="max.poll.interval 的坑：消费者取回 500 条记录，处理时间超过 max.poll.interval.ms（五分钟），于是被判定为失败，分区在它还在干活时转移给了另一个成员，同一批记录被处理了两次。" width="100%"></figure>
+<table><thead><tr><th>消费者设置</th><th>4.x 默认值</th><th>备注</th></tr></thead><tbody><tr><td><code>group.protocol</code></td><td><code>classic</code></td><td><code>consumer</code> 选择 KIP-848 协议，需要你主动开启。</td></tr><tr><td><code>session.timeout.ms</code></td><td><code>45000</code></td><td>仅 classic 协议；consumer 协议用 broker 的 <code>group.consumer.session.timeout.ms</code>（默认 <code>45000</code>）。</td></tr><tr><td><code>heartbeat.interval.ms</code></td><td><code>3000</code></td><td>仅 classic 协议；consumer 协议用 <code>group.consumer.heartbeat.interval.ms</code>（默认 <code>5000</code>）。</td></tr><tr><td><code>max.poll.interval.ms</code></td><td><code>300000</code></td><td>两次 <code>poll()</code> 之间的最大间隔。</td></tr><tr><td><code>max.poll.records</code></td><td><code>500</code></td><td>每次 poll 交给你的记录数。</td></tr><tr><td><code>enable.auto.commit</code></td><td><code>true</code></td><td></td></tr><tr><td><code>auto.offset.reset</code></td><td><code>latest</code></td><td><strong>新组从日志末尾开始。</strong></td></tr></tbody></table>
+<ul>
+<li class=""><strong>分区是并行度的单位。</strong> 一个分区由组内恰好一个成员消费。20 个成员、8 个
+分区的组，有 12 个成员在空转。扩展消费者意味着加分区（或加 <em>topic</em>），
+而不是加实例。</li>
+<li class=""><strong>这个坑是算术，不是都市传说。</strong> <code>max.poll.records=500</code> 与
+<code>max.poll.interval.ms=300000</code>。如果 500 条记录要处理超过五分钟——一次慢的
+下游调用、一个被限流的 API、一次 GC 暂停、一次冷缓存——消费者就被判定
+失败，组开始再均衡，而它的分区<strong>在第一个消费者还在处理它们的时候</strong>转移
+给了另一个成员。于是同一批记录被并发地处理了两次，而原消费者的提交会带着
+<code>CommitFailedException</code> 失败。</li>
+<li class=""><strong>解法不是"把超时调大"。</strong> 非调不可就调，但真正的解法是：(a) 取更小的
+批次（<code>max.poll.records</code>），(b) 让每批的处理时间远低于 poll 间隔，
+(c) 把耗时的工作交给独立的执行器，并且只提交<em>真正完成</em>的那部分位点，
+(d) 使用<strong>静态成员</strong>（<code>group.instance.id</code>），让重启的消费者保住自己的分区，
+一次发布根本不再触发再均衡。</li>
+<li class=""><strong>再均衡风暴。</strong> 滚动发布 <em>N</em> 个消费者就会引发 <em>N</em> 次再均衡，而在 classic
+协议下默认的 <strong>eager</strong> 分配器每次都要让全世界停下来。用
+<code>partition.assignment.strategy=CooperativeStickyAssignor</code> 让分区增量移动、
+只撤销受影响的那几个；或者迁移到 <code>group.protocol=consumer</code>（KIP-848），
+由 <em>broker</em> 来做分配，而且是增量地做。</li>
+<li class=""><strong><code>onPartitionsRevoked</code> 是最后一个安全时刻</strong>，用来 flush 和提交，之后
+这些分区就归别人了。此刻仍在途中的工作会被交给别人。</li>
+<li class=""><strong><code>group.coordinator.rebalance.protocols</code> 在 4.3 已被废弃</strong>并将被移除。
+请为新协议做规划，而不是为那个开关做规划。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="位点--数据真正消失的地方">位点 —— 数据真正消失的地方<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E4%BD%8D%E7%82%B9--%E6%95%B0%E6%8D%AE%E7%9C%9F%E6%AD%A3%E6%B6%88%E5%A4%B1%E7%9A%84%E5%9C%B0%E6%96%B9" class="hash-link" aria-label="Direct link to 位点 —— 数据真正消失的地方" title="Direct link to 位点 —— 数据真正消失的地方" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/offset-commit.svg" alt="位点提交顺序决定你丢失还是重复工作：先提交位点再处理，崩溃时那条记录就丢了；先处理再提交位点，崩溃时会重复；而自动提交提交的是上一次 poll 的位置，不是最后处理的记录。" width="100%"></figure>
+<ul>
+<li class="">位点存放在 <strong><code>__consumer_offsets</code></strong>，一个压缩过的内部 topic（默认 RF 3）。
+组协调器拥有<em>分配</em>；<code>__consumer_offsets</code> 拥有<em>位置</em>。</li>
+<li class=""><strong>提交顺序决定你是丢失还是重复。</strong> 先处理、后提交 = <strong>至少一次</strong>——中间
+崩溃会重放这一批，这是安全的方向。先提交、后处理 = <strong>至多一次</strong>——中间
+崩溃会<em>丢掉</em>这一批，这是危险的方向。请刻意选择；安全的默认值是重复。</li>
+<li class=""><strong>自动提交提交的是上一次 poll 的位置</strong>，不是你处理完的最后一条记录。处理
+慢的时候，自动提交可能提交到那些你<em>根本没处理完</em>的记录之后——静默的数据
+丢失，链路上没有任何报错。要么关掉它（<code>enable.auto.commit=false</code>）并在
+处理后显式提交，要么接受它只对"至多一次"型负载是安全的。</li>
+<li class=""><strong><code>auto.offset.reset=latest</code> 是默认值。</strong> 一个全新的消费者组从日志<em>末尾</em>
+开始，把它之前已经写入的一切全部跳过。对实时尾部这是对的，对必须重放历史
+的消费者则是灾难。哪里需要重放就设 <code>earliest</code>，并且要明确地写下来。</li>
+<li class=""><strong>保留策略会让已提交的位点失效。</strong> 如果组的已提交位点指向的数据已经被保留
+策略删掉，Kafka 不会报错——消费者会静默地从日志开头重来，把还在的全部
+重处理一遍。这是一场没有任何告警的重复风暴。这个组必须在保留窗口内追完，
+或者窗口要按这个组的最坏停机时长来定。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="保留存储与分层存储">保留、存储与分层存储<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E4%BF%9D%E7%95%99%E5%AD%98%E5%82%A8%E4%B8%8E%E5%88%86%E5%B1%82%E5%AD%98%E5%82%A8" class="hash-link" aria-label="Direct link to 保留、存储与分层存储" title="Direct link to 保留、存储与分层存储" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/retention-storage.svg" alt="保留策略如何工作：日志是一串段，按时间与按大小的保留都删除整段，日志压缩保留每个 key 的最后一个值，分层存储把冷段搬到对象存储。" width="100%"></figure>
+<ul>
+<li class=""><strong>日志是一串段</strong>（<code>log.segment.bytes</code>，默认 1 GiB）。保留策略删的是整段，
+从不删段内的某条记录。这就是为什么你实际拿到的保留时间比你要求的"多出
+最多一段"。</li>
+<li class=""><strong>按时间和按大小的保留同时生效</strong>，先到的那一个删掉该段。<code>retention.ms</code>
+默认 7 天。只设其中一个，会让一个无界的 topic 吃满磁盘。</li>
+<li class=""><strong>日志压缩保留每个 key 的最后一个值</strong>，并移除更早的。它用于状态型的 topic
+——<code>__consumer_offsets</code>、Streams 的 changelog、压缩过的快照——<strong>绝不要</strong>用于
+事件日志，因为压缩会摧毁事件消费者需要的中间值。</li>
+<li class=""><strong>分层存储</strong>（KIP-405）把冷段搬到对象存储。它是 broker 级开关
+（<code>remote.log.storage.system.enable</code>）<em>加上</em> topic 级开关
+（<code>remote.storage.enable</code>），并由 <code>local.retention.ms</code> 控制数据在本地磁盘
+上待多久。这笔交易的另一面是更便宜的存储对更慢的读路径——而 4.3.2 恰好
+在这个区域修了<strong>两个潜在数据丢失问题</strong>（按大小保留与时间索引截断）。请用
+受支持的补丁版本，并且<strong>演练一次恢复</strong>。</li>
+<li class=""><strong>磁盘才是真正会咬人的那个约束。</strong> 一个跟不上的写入速率的 broker 会卡住
+生产者，生产者的 <code>buffer.memory</code> 被填满，然后 <code>max.block.ms</code> 触发，你的
+请求线程被阻塞。要盯磁盘 I/O 等待，而不只是剩余空间。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="恰好一次--以及它里面的那个陷阱">恰好一次 —— 以及它里面的那个陷阱<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E6%81%B0%E5%A5%BD%E4%B8%80%E6%AC%A1--%E4%BB%A5%E5%8F%8A%E5%AE%83%E9%87%8C%E9%9D%A2%E7%9A%84%E9%82%A3%E4%B8%AA%E9%99%B7%E9%98%B1" class="hash-link" aria-label="Direct link to 恰好一次 —— 以及它里面的那个陷阱" title="Direct link to 恰好一次 —— 以及它里面的那个陷阱" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/exactly-once.svg" alt="Kafka 恰好一次的三个要件：幂等生产者、把输出写入与位点提交放进同一个事务的原子单元，以及以 isolation.level=read_committed 读取、从而永不发布被中止记录的消费者。" width="100%"></figure>
+<ul>
+<li class=""><strong>三个要件</strong>，缺一不可：生产者的 <code>enable.idempotence=true</code>、一个把输出写入
+与消费者位点提交放进同一个原子单元的<strong>事务</strong>，以及消费者的
+<code>isolation.level=read_committed</code>。</li>
+<li class=""><strong>事务是承重的那一个。</strong> 它让"输出写入"和"位点提交"成为一个原子单元。
+没有它，"恰好一次"就退化成"至少一次 + 一个幂等生产者"。</li>
+<li class=""><strong>陷阱：<code>read_uncommitted</code> 是默认值，而它会让你看见被中止的记录。</strong> 如果
+一个事务被中止，它的记录在事务标记被清理之前仍然物理地留在日志里，而
+<code>read_uncommitted</code> 的消费者会读到它们并把它们发布出去。不设
+<code>isolation.level=read_committed</code>，你的恰好一次流水线就会发布你明确回滚掉的
+记录。</li>
+<li class=""><strong><code>read_committed</code> 还有第二个后果：最后稳定位点（LSO）。</strong> 消费者会停在
+LSO 上。如果生产者在事务中途崩溃并把事务留在开启状态，消费者会<strong>卡住</strong>，
+直到 <code>transaction.timeout.ms</code>（默认 60 秒）到期、事务被中止。这就是那个
+"我的消费者莫名其妙停了"的事故，而它通常是一个僵尸事务，不是慢消费者。</li>
+<li class=""><strong>范围限制。</strong> Kafka 的恰好一次覆盖的是 Kafka 到 Kafka 的循环。它<strong>不</strong>
+能让一个外部副作用变成恰好一次——扣款、发邮件、发 HTTP 请求。Kafka 无法
+原子地提交一个位点和一次 Postgres 写入。这些场景请用 <strong>outbox 模式</strong>：
+在同一个数据库事务里写业务行和 outbox 行，再由一个 relay 把 outbox 发布
+出去。下游的幂等键仍然是双保险。</li>
+<li class=""><strong>Kafka Streams 的 <code>processing.guarantee=exactly_once</code></strong> 用的正是这套机制：
+对输出 topic 和位点提交开一个事务，再加一个状态存储的 changelog topic。
+这个 changelog 需要和别的 topic 一样的 <code>replication.factor=3</code> 与
+<code>min.insync.replicas=2</code>——一个 RF=1 的 changelog 会毁掉它本该提供的保证。</li>
+<li class=""><strong>Kafka 4.4 新增了事务性状态存储</strong>（KIP-892）：状态存储现在可以参与事务，
+用 <code>enable.transactional.statestores</code> 开启，而它的默认值是 <strong><code>false</code></strong>。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="schema--那个凌晨三点破裂的契约">Schema —— 那个凌晨三点破裂的契约<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#schema--%E9%82%A3%E4%B8%AA%E5%87%8C%E6%99%A8%E4%B8%89%E7%82%B9%E7%A0%B4%E8%A3%82%E7%9A%84%E5%A5%91%E7%BA%A6" class="hash-link" aria-label="Direct link to Schema —— 那个凌晨三点破裂的契约" title="Direct link to Schema —— 那个凌晨三点破裂的契约" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/schema-evolution.svg" alt="Schema 演进与兼容模式：backward、forward、full 与 none，各自说明哪一侧能读哪一版，以及每种模式接受哪些改动。" width="100%"></figure>
+<ul>
+<li class=""><strong>Kafka 存的是字节。</strong> 它从不检查你的生产者与你的消费者对这些字节的含义
+是否一致。这就是 Schema Registry 存在的全部理由——也是"昨天还好好的"不能
+当作论据的理由。</li>
+<li class=""><strong>兼容模式：</strong>
+<ul>
+<li class=""><strong>BACKWARD</strong> —— 用新 schema 的消费者能读用旧 schema 写的数据。当消费者
+由你掌控时，这是正确的默认值。</li>
+<li class=""><strong>FORWARD</strong> —— 用旧 schema 的消费者能读用新 schema 写的数据。当<em>别人</em>
+消费你的 topic、且会在以后才升级时，这是正确的默认值。</li>
+<li class=""><strong>FULL</strong> —— 两个方向都可以。最严格，也最具破坏性。</li>
+<li class=""><strong>NONE</strong> —— 不做任何检查。一个破坏性变更就是这样进入生产的。</li>
+</ul>
+</li>
+<li class=""><strong>真正会坏的是这些：</strong> 删掉一个字段、给字段改名、改变字段类型。在 BACKWARD
+下<em>带默认值地</em>新增一个字段是可以的；把一个字段改成可选，在 BACKWARD 下兼容
+——但前提是消费者真的能扛住它缺失。</li>
+<li class=""><strong>Avro、Protobuf 与 JSON Schema</strong> 都能用。选一种并强制执行。Protobuf 自身的
+wire format 容忍的变更比 registry 放行的更多，所以在 Protobuf 里 registry
+<em>就是</em>兼容性执法者——而这正是你用它的理由。</li>
+<li class=""><strong>把 schema 的注册和产出它的代码放进同一次发布。</strong> 生产者先于消费者升级写
+v2，就是那个经典的版本错配事故，而 registry 的兼容性检查正是用来拦住它的
+——如果你用了它。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="kafka-connect-与-kafka-streams">Kafka Connect 与 Kafka Streams<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#kafka-connect-%E4%B8%8E-kafka-streams" class="hash-link" aria-label="Direct link to Kafka Connect 与 Kafka Streams" title="Direct link to Kafka Connect 与 Kafka Streams" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/connect-streams.svg" alt="Kafka Connect 用 source 与 sink 连接器在 Kafka 内外搬数据；Kafka Streams 则在应用内运行一个带状态存储与 changelog topic 的拓扑。" width="100%"></figure>
+<ul>
+<li class=""><strong>Connect 负责把数据搬进搬出。</strong> <em>source</em> 连接器把外部系统读进 topic；
+<em>sink</em> 连接器把 topic 写到外部系统。生产上有两件事占主导：连接器的
+<strong>位点语义</strong>，以及<strong>写向外部数据库的 sink 默认是至少一次</strong>——除非连接器
+本身支持幂等，或者你自己在下游做去重。</li>
+<li class=""><strong>source 连接器的恰好一次是可选的，而且只覆盖一部分。</strong>
+<code>exactly.once.source.support</code> 默认是 <strong><code>disabled</code></strong>；在集群范围打开它，也
+只有真正实现了它的连接器才拿到恰好一次，其余悄悄保持至少一次。</li>
+<li class=""><strong>Connect 的内部 topic 是替你创建的</strong>——<code>config.storage.topic</code>、
+<code>offset.storage.topic</code> 与 <code>status.storage.topic</code>，每一个都有自己的副本数
+设置（<code>config.storage.replication.factor</code>、
+<code>offset.storage.replication.factor</code>、<code>status.storage.replication.factor</code>）。
+它们的默认值是 <strong>3</strong>，这正是你想要的；坑在于 <code>-1</code>——它的含义是"改用 broker
+的 <code>default.replication.factor</code>"——而在一个那项仍然是 <code>1</code> 的集群上，你的
+Connect 位点 topic 就成了一个人人不管的单点故障。自 4.4 起，
+<code>internal.topics.automatic.creation.enable</code>（默认 <strong><code>true</code></strong>，KIP-1209）
+让你可以关掉自动创建，改为预先自己建好这些 topic。</li>
+<li class=""><strong>Connect 的 REST API 是一个管理面。</strong> 它能创建连接器、读取它们的配置，
+而且历史上还泄露过密钥。
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-116593</a>（校验端点
+暴露配置 provider 的值）与 CVE-2026-115644（Admin REST 接口的认证绕过）
+正是这一类问题。请把 REST API 放在单独的 listener 上、置于认证之后，
+永远不要暴露到公网。</li>
+<li class=""><strong>Streams 是一个库，不是一个服务。</strong> 它跑在你的应用里，本地磁盘上的状态
+存储（<code>state.dir</code>）是 changelog 的<em>缓存</em>，而不是权威数据源。按工作集大小
+来规划它。</li>
+<li class=""><strong>4.3.1 修复了一个关键的 Kafka Streams RocksDB 原生内存泄漏</strong>
+（KAFKA-20616）。如果你在 4.3.0 上跑 RocksDB 状态存储，请升级——这类修复
+通常表现为某个你解释不清的节点上的缓慢 OOM。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="安全基线">安全基线<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E5%AE%89%E5%85%A8%E5%9F%BA%E7%BA%BF" class="hash-link" aria-label="Direct link to 安全基线" title="Direct link to 安全基线" translate="no">​</a></h2>
+<ul>
+<li class=""><strong>传输层。</strong> 每个 listener 都要 TLS。跨主机边界时用 <code>SSL</code> 或 <code>SASL_SSL</code>，
+绝不用 <code>PLAINTEXT</code>。明文上的 SCRAM 是可重放的
+（<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2024-56128</a>），所以
+SCRAM 要配 TLS，而不是用来替代 TLS。</li>
+<li class=""><strong>认证。</strong> SASL/SCRAM-SHA-512，或者带 JWKS 端点的 OAUTHBEARER——<strong>并且
+要确认那个 JWKS 端点确实配了。</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-110985</a> 是最该让
+你害怕的一个：当 <code>sasl.oauthbearer.jwks.endpoint.url</code> 未设置时，broker 会
+<strong>静默</strong>回退到一个完全不校验 JWT 签名、算法和签发者的校验器，而且启动时
+没有任何警告。一个伪造的 <code>alg:none</code> token 就是一次完整的集群接管。请确认
+该 URL 已设置，并且签发者与受众都做了校验（CVE-2026-110952）。</li>
+<li class=""><strong>授权。</strong> 使用 <code>StandardAuthorizer</code> 配合按 topic 的 ACL：每个应用一个
+principal，对自己的 topic 有 <code>Read</code>/<code>Write</code>/<code>Describe</code>/<code>Create</code>，对自己的
+消费者组有 <code>Read</code>，对集群有 <code>Describe</code>。CVE-2026-41115 是
+<code>CONSUMER_GROUP_DESCRIBE</code> 上的授权检查不当——请按最小权限复查你的组
+ACL。</li>
+<li class=""><strong>用低权限的操作系统用户跑 broker。</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-112375</a> 让一个
+<em>没有任何</em>授权的已认证 principal 通过 <code>IncrementalAlterConfigs</code> 读取任意
+broker 文件与环境变量。修复在 4.2.2 / 4.3.2 / 4.4.0——而纵深防御是让
+broker 进程<strong>根本读不到</strong>你的 keystore。</li>
+<li class=""><strong>2026 年 10 月那一批。</strong> 若干 CVE 于 <strong>2026 年 10 月 28 日</strong>公布，并在
+<strong>4.2.2、4.3.2 和 4.4.0</strong> 中修复，其中包括发生在<em>认证之前</em>的请求解析
+内存放大型 broker OOM（CVE-2026-111108、CVE-2026-111115）、解码压缩
+批次时的无界分配（CVE-2026-114349），以及 Streams 与客户端反序列化器中
+的无界分配（CVE-2026-111551）。如果你还在 4.1.x 上，这就是你的升级理由。</li>
+<li class=""><strong>还有一个是升级也修不好的。</strong> CVE-2026-114349 的缓解措施是把
+<strong><code>max.decompressed.message.bytes</code></strong> 设成一个有界的值；为了向后兼容，它的
+默认值实际上是无限的（约 2 GiB），所以升过级的 broker 在你设置之前仍然
+暴露。一个约 90 字节的构造压缩请求就能声明 2 GiB 的 body 并让 broker
+OOM——在用 <code>-XX:+ExitOnOutOfMemoryError</code> 启动的 broker 上，它会直接终结
+JVM。更糟的是，在压缩 topic 上，这条构造记录会杀死<strong>日志清理线程</strong>，而它
+不会被重启；在默认只有一个清理线程的情况下，压缩就为整个 broker 停摆了，
+包括 <code>__consumer_offsets</code> 和 <code>__transaction_state</code>，而且重启也治不好。</li>
+<li class=""><strong>那个值得知道的生产者客户端 bug。</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-35554</a>（修复于
+3.9.2、4.0.2、4.1.2、4.2.0）是一个缓冲池竞态，可能把消息投递到<strong>错误的
+topic</strong>，而且不报任何错。那是正确性 bug，不是安全 bug，但它是静默的。</li>
+<li class=""><strong>客户端库是单独发布的。</strong> <code>kafka-clients</code> 才是你的应用真正跑的东西，而
+2026 年的若干 CVE 就在客户端侧。让客户端版本与 broker 保持同步。</li>
+<li class=""><strong>日志级别是一项安全设置。</strong> <code>NetworkClient</code> 组件会在 <code>DEBUG</code> 级别打印
+完整的请求与响应——包括 <code>SaslAuthenticate</code> 的载荷（CVE-2026-33558）。
+把它保持在 <code>INFO</code>。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="可观测性与排障">可观测性与排障<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E5%8F%AF%E8%A7%82%E6%B5%8B%E6%80%A7%E4%B8%8E%E6%8E%92%E9%9A%9C" class="hash-link" aria-label="Direct link to 可观测性与排障" title="Direct link to 可观测性与排障" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/lag-debugging.svg" alt="消费延迟的排查顺序：先看消费者是否活着，再看延迟是在一个分区上还是所有分区上，接着看是不是生产者在限速，最后看是不是 broker 是瓶颈。" width="100%"></figure>
+<ul>
+<li class=""><strong>消费延迟是头号指标。</strong>
+<code>kafka-consumer-groups.sh --describe --group &lt;g&gt;</code> 会按分区显示
+<code>CURRENT-OFFSET</code>、<code>LOG-END-OFFSET</code> 和 <code>LAG</code>。延迟的<em>形状</em>告诉你原因：
+<strong>均匀分布</strong>的延迟是吞吐问题；<strong>集中在一个分区</strong>的延迟是热 key、卡住的
+消费者，或者那个分区的 leader 已经退化。</li>
+<li class=""><strong>按顺序回答四个问题：</strong>
+<ol>
+<li class="">消费者到底还活着吗？（一个没有活成员的组，会在每个分区上延迟都在涨。）</li>
+<li class="">是在一个分区上，还是所有分区上？（一个分区 → 热 key 或分区级故障。所有
+分区 → 吞吐或生产者。）</li>
+<li class=""><strong>生产者</strong>是瓶颈吗？（<code>RecordQueueTimeAvgMs</code>、<code>buffer-available</code> 指标、
+记录拒绝率。）</li>
+<li class=""><strong>broker</strong>是瓶颈吗？（请求处理器空闲率、网络处理器空闲率、日志 flush
+延迟、磁盘 I/O 等待。）</li>
+</ol>
+</li>
+<li class=""><strong>盯住生产者限速。</strong> 如果 broker 正在限速生产者，那么增加消费者容量
+完全没有意义。看记录发送速率与记录拒绝速率之间的差。</li>
+<li class=""><strong>盯 <code>UnderReplicatedPartitions</code> 和 <code>OfflinePartitionsCount</code>。</strong> URP 非零
+意味着 ISR 已经退化——而在 <code>min.insync.replicas=2</code> 下，它还意味着写入
+<em>此刻</em>正在被拒绝。</li>
+<li class=""><strong>解释大部分"Kafka 变慢了"的三个延迟：</strong> <code>request-latency</code>（<code>Produce</code> 与
+<code>Fetch</code> 的 p99）、<code>log-flush-latency-ms</code>（磁盘），以及 GC 停顿时间。如果
+你只能保留三个看板，就留这三个。</li>
+<li class=""><strong>值得背下来的 CLI：</strong> <code>kafka-cluster.sh api-versions</code>（取代了废弃的
+<code>kafka-broker-api-versions.sh</code>）、<code>kafka-consumer-groups.sh --describe</code>、
+<code>kafka-topics.sh --describe --under-replicated-partitions</code>，以及
+<code>kafka-producer-perf-test.sh</code>——它在 4.4 增加了 <code>--record-key-range</code> 和
+<code>--key-distribution</code>，让你能<em>复现</em>键倾斜，而不是靠猜。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="在-kubernetes-下运行-kafka">在 Kubernetes 下运行 Kafka<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E5%9C%A8-kubernetes-%E4%B8%8B%E8%BF%90%E8%A1%8C-kafka" class="hash-link" aria-label="Direct link to 在 Kubernetes 下运行 Kafka" title="Direct link to 在 Kubernetes 下运行 Kafka" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/k8s-brokers.svg" alt="在 Kubernetes 上运行 Kafka：StatefulSet，每个 broker 一个卷，堆内存要远小于 pod 上限以便 page cache 发挥作用，以及跨可用区分布的奇数个 KRaft controller 组成法定人数。" width="100%"></figure>
+<p>Kafka broker 是<strong>有状态、磁盘受限</strong>的负载，Kubernetes 上的错误也很具体：</p>
+<ul>
+<li class=""><strong>StatefulSet，每个 broker 一个 PVC，<code>local</code> 存储类。</strong> page cache 就是
+broker 的缓冲，它绝不能放在网络卷上。</li>
+<li class=""><strong>堆内存要远小于 pod 上限。</strong> Kafka 的设计就是要用操作系统的 page cache。
+长期沿用的经验值是 24 GiB 机器上约 6 GiB 堆——剩下的是 page cache，而
+page cache 才是 Kafka 快的原因。把堆配成 pod 上限会把 page cache 挤出去，
+于是每次读都变成磁盘 I/O。</li>
+<li class=""><strong>KRaft controller 就是元数据法定人数。</strong> 奇数个（3 或 5），跨可用区分布，
+各自独立存储，各自配 <code>controller.quorum.voters</code>——或者用
+<code>controller.quorum.bootstrap.servers</code> 走动态法定人数。它们进程很小，但它们
+<em>就是</em>法定人数：三丢二就是一次全集群故障。自 4.4 起它们可以被注销
+（KIP-1312），而不是缩容。</li>
+<li class=""><strong>存储格式的陷阱（KIP-1170）。</strong> 自 4.4 起，由 <code>kafka-storage</code> 格式化出来
+的存储目录<strong>不向前兼容</strong>：broker 的版本必须与格式化它的工具相同或更新，
+<em>与</em>格式化时传的 <code>--release-version</code> <em>无关</em>。两个实际后果：<strong>你无法把
+broker 回滚</strong>到格式化它那个版本之下；你也无法用更新的 <code>kafka-storage</code> 去
+为一个更老的 broker 格式化目录。请用你真正要运行的那个版本来格式化。</li>
+<li class=""><strong>优雅停机不是可选项。</strong> broker 在被杀掉之前应当退出 ISR，并把分区 leader
+迁走。没有 <code>preStop</code> 钩子和足够的 termination grace，每次滚动发布都会
+制造一个欠复制分区——而在 <code>min.insync.replicas=2</code> 下，那是一波看起来和
+broker 宕机一模一样的写入拒绝。</li>
+<li class=""><strong>反亲和与拓扑分散。</strong> broker 落在不同的节点上，controller 更要如此。</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="一套资深设计框架">一套资深设计框架<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive-CN#%E4%B8%80%E5%A5%97%E8%B5%84%E6%B7%B1%E8%AE%BE%E8%AE%A1%E6%A1%86%E6%9E%B6" class="hash-link" aria-label="Direct link to 一套资深设计框架" title="Direct link to 一套资深设计框架" translate="no">​</a></h2>
+<p>面对几乎任何 Kafka 架构问题，按这个顺序作答——它是"我们用了 Kafka"和
+"一个能扛住生产的设计"之间的区别：</p>
+<ol>
+<li class=""><strong>需求与投递保证</strong>（至少一次？恰好一次？RPO 是多少？而一次<em>业务</em>上
+的重复，代价又是什么？）</li>
+<li class=""><strong>Topic 与分区设计</strong>（数量、键的设计方案、如何增长）</li>
+<li class=""><strong>记录 schema 与兼容模式</strong></li>
+<li class=""><strong>生产者配置</strong>（acks、幂等、事务、批量、限额）</li>
+<li class=""><strong>复制与持久性</strong>（RF、<code>min.insync.replicas</code>、
+<code>unclean.leader.election.enable</code>）</li>
+<li class=""><strong>消费者组与分配</strong>（group id、协议、分配器、静态成员）</li>
+<li class=""><strong>位点管理与副作用幂等</strong>（提交顺序、outbox、去重键）</li>
+<li class=""><strong>保留与存储</strong>（时间与大小、压缩、分层存储）</li>
+<li class=""><strong>安全与隔离</strong>（TLS、SASL、ACL、每个应用一个 principal）</li>
+<li class=""><strong>容量与故障行为</strong>（热键、再均衡风暴、broker 丢失、磁盘压力）</li>
+<li class=""><strong>可观测性与 runbook</strong>（延迟、URP、限速、告警）</li>
+</ol>
+<p>五条值得背下来的规则：</p>
+<ul>
+<li class=""><strong>顺序是分区的。</strong> 其余一切都是推论。</li>
+<li class=""><strong>没有 <code>min.insync.replicas</code> 的 <code>acks=all</code> 不是持久性</strong>——它只是一个延迟
+设置。</li>
+<li class=""><strong>在副作用<em>之后</em>提交位点。</strong> 重复可以恢复；静默的丢失不行。</li>
+<li class=""><strong>Kafka 的恰好一次止步于 Kafka 的边界。</strong> 外部副作用需要 outbox 和幂等键。</li>
+<li class=""><strong>分区数和键的设计方案是一次性决定。</strong> 它们是事后最难改的东西，也是
+早期最容易改错的东西。</li>
+</ul>
+<hr>
+<p>Kafka 4.4 是一个比你当初那个更好的 Kafka：只剩 KRaft、事务无处不在、带死信
+队列的 share group、新的消费者协议，以及在 2026 年 10 月获得大量关注的
+安全态势。但这些都不改变物理定律。一个分区仍然是一台 leader 上的单条有序
+日志。一个位点仍然指向一段可能被保留策略删掉的位置。一个停止 poll 的消费者
+仍然会失去它的分区。一个会重试的生产者仍然会重复。</p>
+<p>把 Kafka 跑好的团队，不是背下默认值的那些；而是在流量到来之前，就决定好了
+<strong>保证是什么</strong>、<strong>键落在哪个分区</strong>、<strong>消费者变慢时会怎样</strong>、以及<strong>写入被
+重试时会怎样</strong>的那些。</p>
+<p><strong>设计保证，而不只是设计流水线。</strong></p>]]></content:encoded>
+            <category>kafka</category>
+            <category>kafka-4</category>
+            <category>事件流</category>
+            <category>分布式系统</category>
+            <category>生产者</category>
+            <category>消费者组</category>
+            <category>恰好一次</category>
+            <category>后端</category>
+            <category>生产实战</category>
+            <category>深度解析</category>
+        </item>
+        <item>
+            <title><![CDATA[Kafka in Production — A Deep Dive for Kafka 4.4: Durability, Ordering, Consumer Groups, and the Footguns That Wait for You]]></title>
+            <link>https://whereq.github.io/blog/Kafka-Production-Deep-Dive</link>
+            <guid>https://whereq.github.io/blog/Kafka-Production-Deep-Dive</guid>
+            <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate>
+            <description><![CDATA[Most Kafka incidents are not Kafka losing data. They are a producer that]]></description>
+            <content:encoded><![CDATA[<p>Most Kafka incidents are not Kafka losing data. They are a producer that
+acknowledged a write to a leader that had no in-sync replica behind it, a
+consumer that sat too long between <code>poll()</code> calls and got thrown out of its
+group mid-batch, a topic auto-created with one partition and one replica
+because nobody disabled <code>auto.create.topics.enable</code>, or an "exactly-once"
+pipeline that was really at-least-once with an idempotent producer taped on
+top. Kafka is not hard to use. It is easy to <em>misuse</em> — and the defaults that
+protect a laptop are the ones that lose your data at 3 a.m.</p>
+<p>This is a deep dive written against the <strong>latest stable Kafka — 4.4.0</strong>, released
+<strong>22 October 2026</strong>. It walks the whole surface: the log model, producer
+durability, partitioning and ordering, replication and the ISR, consumer groups
+and rebalancing, offsets and retention, exactly-once, schemas, Connect and
+Streams, security, and the operational checklist. Every diagram is the
+load-bearing part; the prose connects them.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="what-kafka-44-actually-is-and-why-the-defaults-moved-under-you">What "Kafka 4.4" actually is (and why the defaults moved under you)<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#what-kafka-44-actually-is-and-why-the-defaults-moved-under-you" class="hash-link" aria-label="Direct link to What &quot;Kafka 4.4&quot; actually is (and why the defaults moved under you)" title="Direct link to What &quot;Kafka 4.4&quot; actually is (and why the defaults moved under you)" translate="no">​</a></h2>
+<p>Before the internals, five facts about the current release that change
+production decisions:</p>
+<ul>
+<li class=""><strong>Kafka is KRaft-only.</strong> ZooKeeper was removed in <strong>4.0</strong> (18 March 2025).
+There is no migration left to do, no <code>zookeeper.connect</code> left to unset, and
+no excuse for running an old broker. <code>node.id</code> replaced <code>broker.id</code>, and the
+<code>kafka-storage</code> tool prepares the metadata log.</li>
+<li class=""><strong>The cadence is three releases a year</strong>, one every four months. The lines
+supported today are <strong>4.4.0</strong> (22 Oct 2026), <strong>4.3.2</strong> (23 Oct 2026) and
+<strong>4.2.2</strong> (29 Sep 2026). Bugfix releases happen "as needed for supported
+releases only" — so a patch line is where the <em>data-loss fixes</em> land, not
+the features.</li>
+<li class=""><strong>4.4.0 carries 25 KIPs and 963 commits since 4.3.0.</strong> The ones that touch
+production behaviour: <strong>KIP-1170</strong> (storage directories formatted by
+<code>kafka-storage</code> are no longer forward-compatible — the broker must be the
+same version as, or newer than, the tool that formatted the directory,
+<em>regardless of</em> the <code>--release-version</code> you passed), <strong>KIP-1191</strong>
+(dead-letter queues for share groups, which need <code>share.version=2</code>),
+<strong>KIP-909</strong> (<code>bootstrap.resolve.timeout.ms</code>, so a client can re-resolve
+<code>bootstrap.servers</code> after a DNS failure), <strong>KIP-1319</strong> (<code>TxnOffsetCommit</code> v6
+carries topic IDs and granular errors), <strong>KIP-1312</strong> (controllers can be
+unregistered), <strong>KIP-1241</strong> (<code>remote.copy.lag.bytes</code> / <code>.ms</code> for tiered
+storage), <strong>KIP-1242</strong> (misrouted client connections are now detected), and
+<strong>KIP-1220</strong> (<code>kafka-cluster.sh api-versions</code> replaces the deprecated
+<code>kafka-broker-api-versions.sh</code>).</li>
+<li class=""><strong>Kafka 5.0 is already deprecating things.</strong> <code>broker.id</code> (<strong>KIP-1232</strong>), the
+<code>ClientQuotaCallback#updateClusterMetadata</code> method, and the remaining
+Yammer-based classic-group metrics (<strong>KIP-1301</strong>) are all marked for removal.
+If your runbook still says <code>broker.id</code>, it is already running on borrowed
+time.</li>
+<li class=""><strong>Patch releases in the 4.x line are not cosmetic.</strong> 4.3.2 fixed
+<strong>two potential data-loss issues</strong> in tiered storage — size-based retention
+and time-index truncation — plus dependency CVEs. 4.3.1 fixed a <strong>critical
+Kafka Streams RocksDB native memory leak</strong> (KAFKA-20616).</li>
+</ul>
+<p>Versions and dates here are checked against
+<a href="https://kafka.apache.org/community/downloads/" target="_blank" rel="noopener noreferrer" class="">kafka.apache.org</a> and the
+project's release notes and upgrade guides; treat <code>4.4.0</code> as "current at time
+of writing" and confirm against your distribution.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-mental-model">The mental model<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#the-mental-model" class="hash-link" aria-label="Direct link to The mental model" title="Direct link to The mental model" translate="no">​</a></h2>
+<p>Kafka is a <strong>distributed, partitioned, replicated, append-only log</strong>. Three
+consequences follow immediately, and every footgun in this post is a corollary
+of one of them:</p>
+<ol>
+<li class=""><strong>Order is per partition.</strong> Not per topic. Global ordering across a topic
+does not exist and cannot be created by tuning.</li>
+<li class=""><strong>A record lives only as long as it is retained.</strong> Kafka is not a database.
+There is no <code>UPDATE</code> and no <code>DELETE</code> of a record — only offsets moving and
+segments disappearing.</li>
+<li class=""><strong>Everything is a retry.</strong> Networks fail, brokers bounce, and the client
+retries. So the design question is never "will it fail?" but always
+"<strong>what does a duplicate do?</strong>"</li>
+</ol>
+<p>Retire the phrase "Kafka gives exactly-once delivery" in design reviews. Kafka
+gives you <strong>at-least-once by default</strong>, and it gives you <strong>exactly-once for a
+Kafka-to-Kafka read-process-write cycle</strong> if — and only if — you turn on the
+idempotent producer, use a transaction, and read with
+<code>isolation.level=read_committed</code>. Everything else is at-least-once, and <em>your</em>
+side effects have to be idempotent.</p>
+<h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="topic-partition-offset-segment">Topic, partition, offset, segment<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#topic-partition-offset-segment" class="hash-link" aria-label="Direct link to Topic, partition, offset, segment" title="Direct link to Topic, partition, offset, segment" translate="no">​</a></h3>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/log-anatomy.svg" alt="Anatomy of a Kafka log: a topic named orders with three partitions, each partition a row of records numbered by offset, and a consumer group where one member owns partitions 0 and 1 and another owns partition 2." width="100%"></figure>
+<table><thead><tr><th>Term</th><th>What it actually is</th></tr></thead><tbody><tr><td><strong>Topic</strong></td><td>A named, logical stream. Not a container that holds data — a name over a set of partitions.</td></tr><tr><td><strong>Partition</strong></td><td>The unit of parallelism <em>and</em> of ordering. One ordered log, one leader, N−1 followers.</td></tr><tr><td><strong>Offset</strong></td><td>A position <strong>inside one partition</strong>. <code>orders-3@1024</code> means partition 3, position 1024. Not a global id.</td></tr><tr><td><strong>Segment</strong></td><td>A chunk of a partition's log on disk (<code>log.segment.bytes</code>, default 1 GiB). Retention deletes whole segments.</td></tr><tr><td><strong>Replication factor</strong></td><td>How many copies of each partition exist, leader included. RF=3 means three copies.</td></tr><tr><td><strong>Consumer group</strong></td><td>A set of consumers that split the partitions of a topic between them. One partition, one owner.</td></tr></tbody></table>
+<p>The single sentence worth memorising: <strong>a partition is a log, an offset is a
+position in that log, and a consumer group is a set of readers that divide the
+logs between them.</strong></p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-producer--where-durability-is-actually-decided">The producer — where durability is actually decided<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#the-producer--where-durability-is-actually-decided" class="hash-link" aria-label="Direct link to The producer — where durability is actually decided" title="Direct link to The producer — where durability is actually decided" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/producer-durability.svg" alt="The producer durability ladder: acks=0 is a firehose with no acknowledgement, acks=1 waits for the leader only, acks=all waits for the in-sync replicas, and the idempotent producer plus a transaction add exactly-once on top." width="100%"></figure>
+<p>Most "Kafka lost my message" incidents are decided by three settings and
+nothing else. Here are the 4.x producer defaults, all of which differ from
+what older runbooks still say:</p>
+<table><thead><tr><th>Setting</th><th>4.x default</th><th>What it means</th></tr></thead><tbody><tr><td><code>acks</code></td><td><code>all</code></td><td>Wait for the full in-sync replica set. Since 3.0.</td></tr><tr><td><code>enable.idempotence</code></td><td><code>true</code></td><td>Exactly one copy per producer session per partition. Since 3.0.</td></tr><tr><td><code>max.in.flight.requests.per.connection</code></td><td><code>5</code></td><td>Ordering is preserved up to 5 in flight.</td></tr><tr><td><code>retries</code></td><td><code>Integer.MAX_VALUE</code></td><td>When idempotence is on.</td></tr><tr><td><code>linger.ms</code></td><td><code>5</code></td><td><strong>Changed from <code>0</code> in 4.0</strong> — the producer now waits 5 ms for company.</td></tr><tr><td><code>batch.size</code></td><td><code>16384</code></td><td>Bytes per partition batch, <em>before</em> compression.</td></tr><tr><td><code>buffer.memory</code></td><td><code>33554432</code></td><td>32 MB of accumulator, per producer instance.</td></tr><tr><td><code>compression.type</code></td><td><code>none</code></td><td></td></tr><tr><td><code>delivery.timeout.ms</code></td><td><code>120000</code></td><td>Total budget for a record, retries included.</td></tr><tr><td><code>request.timeout.ms</code></td><td><code>30000</code></td><td></td></tr><tr><td><code>max.block.ms</code></td><td><code>60000</code></td><td>How long <code>send()</code> may block when the buffer is full.</td></tr><tr><td><code>partitioner.class</code></td><td>unset</td><td>The built-in partitioner. <code>DefaultPartitioner</code> and <code>UniformStickyPartitioner</code> were <strong>removed in 4.0</strong>.</td></tr></tbody></table>
+<p>Now the things that bite:</p>
+<ul>
+<li class=""><strong><code>acks=all</code> on its own is not durability.</strong> It means "wait for every replica
+currently in the ISR". If the ISR has shrunk to one replica, <code>acks=all</code>
+waits for one replica — which is <code>acks=1</code> with extra steps. What turns it
+into a guarantee is <strong><code>min.insync.replicas=2</code></strong> on the topic, which <em>rejects</em>
+the write when the ISR is too small. A rejection is loud and retryable; a
+silent loss is neither.</li>
+<li class=""><strong><code>acks=0</code> is a firehose.</strong> No acknowledgement at all, <code>RecordMetadata.offset</code>
+is <code>-1</code>, and you cannot know whether the write happened. It is fine for
+metrics and telemetry that you can afford to lose, and wrong for everything
+else.</li>
+<li class=""><strong><code>enable.idempotence=true</code> is not a magic word.</strong> It requires <code>acks=all</code>,
+<code>retries &gt; 0</code> and <code>max.in.flight ≤ 5</code>; if you set a conflicting value the
+client disables idempotence <em>silently</em>. It gives you exactly one copy per
+producer session per partition — it does <strong>not</strong> deduplicate across a
+producer restart, and it does <strong>not</strong> order anything across partitions.</li>
+<li class=""><strong><code>linger.ms</code> changed from 0 to 5 in 4.0.</strong> Your producer now waits up to
+5 ms for company by default. Throughput up, tail latency up by up to 5 ms.
+If a latency SLO moved after your 4.0 upgrade, this is why.</li>
+<li class=""><strong><code>max.block.ms=60000</code> is the one that blocks your thread.</strong> If the
+accumulator fills — a broker stall, a slow network, a huge record — <code>send()</code>
+blocks for up to a minute and then throws <code>TimeoutException</code>. A long GC pause
+or a partition outage becomes backpressure in your request thread.</li>
+<li class=""><strong><code>delivery.timeout.ms=120000</code> bounds the whole retry budget.</strong> When it
+expires the record is failed — and it may still be in the log. A blind retry
+duplicates it.</li>
+<li class=""><strong>A record larger than <code>batch.size</code> gets its own unbatched allocation</strong>
+outside the pooled buffer. One oversized record in a hot path is a
+well-known way to blow up <code>buffer.memory</code>.</li>
+</ul>
+<blockquote>
+<p><strong>Senior nuance:</strong> the producer's <code>buffer.memory</code> is a <em>client-side</em> budget.
+A producer with 32 MB of buffer and 200 instances across a fleet is holding
+6.4 GB in client memory — memory the broker cannot see and cannot shed.</p>
+</blockquote>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="partitioning-keying-and-the-hot-partition">Partitioning, keying, and the hot partition<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#partitioning-keying-and-the-hot-partition" class="hash-link" aria-label="Direct link to Partitioning, keying, and the hot partition" title="Direct link to Partitioning, keying, and the hot partition" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/partition-keying.svg" alt="How a record key maps to a partition: the key is hashed and taken modulo the partition count, which is what buys per-key ordering; the same mechanism concentrates a hot key onto one partition and one broker." width="100%"></figure>
+<ul>
+<li class=""><strong>With a key</strong>, the built-in partitioner hashes it (murmur2) and takes the
+result modulo the partition count. Same key → same partition → <strong>ordering
+per key</strong>. That is the entire ordering guarantee, and it is a consequence of
+the hashing, not a separate feature.</li>
+<li class=""><strong>Without a key</strong>, the built-in sticky partitioner sends records to one
+partition until it has enough bytes for a batch, then moves. Great for
+throughput, zero ordering.</li>
+<li class=""><strong>The partition count is a one-shot decision.</strong> You can add partitions; you
+can never remove them, and you cannot re-map existing keys to different
+partitions without rewriting the data. Key scheme — same. Both are the
+hardest things to change after the fact.</li>
+<li class=""><strong>The hot partition</strong> is the classic scaling failure: one key, one customer,
+one device, one tenant that owns most of the traffic. Everything for that
+key lands on one partition, on one broker, and that broker becomes the
+bottleneck while its consumer lag becomes the group's lag. Adding partitions
+does <strong>not</strong> help an existing hot key; adding brokers does not either.<!-- -->
+<ul>
+<li class="">Sub-shard the key (<code>customerId</code> → <code>customerId + ":" + hash % 16</code>) when the
+domain allows it — but understand that you are trading per-key ordering for
+distribution, and only if your consumer does not need per-key order.</li>
+<li class="">Split the topic when the key is a genuine entity identity and the volume
+is irreducible.</li>
+<li class="">Watch for the second-order effect: a hot partition is also a hot
+<em>consumer</em>, because one consumer owns one partition and can only process it
+serially. Two hot partitions need two consumers, not one.</li>
+</ul>
+</li>
+<li class=""><strong><code>auto.create.topics.enable</code> defaults to <code>true</code>, <code>num.partitions</code> defaults
+to <code>1</code>, and <code>default.replication.factor</code> defaults to <code>1</code>.</strong> Those three
+defaults together mean a typo'd topic name silently creates a
+single-partition, single-replica topic: no redundancy, no parallelism, no
+alarm, and a topic you cannot fix by adding partitions later. <strong>Create
+topics explicitly and set <code>auto.create.topics.enable=false</code>.</strong></li>
+</ul>
+<p>Sizing, in one line: partitions ≈ (target throughput ÷ comfortable
+per-partition throughput), rounded up, then check partitions-per-broker —
+a broker with hundreds of partitions pays more in controller and group
+coordination than it gains.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="replication-the-isr-and-the-durability-knob">Replication, the ISR, and the durability knob<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#replication-the-isr-and-the-durability-knob" class="hash-link" aria-label="Direct link to Replication, the ISR, and the durability knob" title="Direct link to Replication, the ISR, and the durability knob" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/replication-isr.svg" alt="Replication of one partition across a leader and two followers, the in-sync replica set, the min.insync.replicas threshold that rejects writes when the set is too small, and the unclean leader election that must stay off." width="100%"></figure>
+<ul>
+<li class=""><strong>Leader and followers.</strong> Every partition has exactly one leader. Writes go
+to the leader; followers fetch from it. Only the leader serves reads and
+writes for that partition.</li>
+<li class=""><strong>The ISR is the health metric.</strong> The in-sync replica set is the replicas
+that have caught up. A follower that lags more than
+<code>replica.lag.time.max.ms</code> (30 s) is <em>removed</em> from the ISR — it is not
+dead, it is just behind, and it will rejoin when it catches up.</li>
+<li class=""><strong><code>min.insync.replicas</code> is the durability knob, and its default is <code>1</code>.</strong>
+With RF=3 and <code>min.insync.replicas=2</code>, a write is rejected when fewer than
+two replicas are in sync. That converts a silent data-loss window into a
+visible, retryable error — which is exactly what you want. With the default
+of <code>1</code> you have no protection at all: <code>acks=all</code> will happily succeed on a
+single surviving replica.</li>
+<li class=""><strong><code>unclean.leader.election.enable</code> defaults to <code>false</code>. Leave it false.</strong>
+Turning it on lets an out-of-sync follower become leader, so it can serve
+stale data and silently drop the records the old leader had and it did not.
+It is the "availability at the cost of silent corruption" switch, and
+turning it on is a decision about which you are willing to lose.</li>
+<li class=""><strong>ELR (eligible leader replicas, KIP-966)</strong> is on by default for new
+clusters since 4.1. A follower that fell out of the ISR but is still close
+enough stays in the <em>eligible</em> set, so a failover does not have to promote a
+badly-lagging replica. Mind the side effect: once ELR is enabled, a
+<code>min.insync.replicas</code> you set at the <strong>broker</strong> level is dropped and it
+becomes a <strong>cluster</strong>-level setting — check where your value actually lives.</li>
+</ul>
+<p>The subtle one, worth stating twice: <strong>the leader can be perfectly healthy
+while the ISR is degraded.</strong> <code>acks=all</code> waits for the <em>current</em> ISR, so if
+the ISR is down to one replica, <code>acks=all</code> returns fast and durability is
+gone. That is why <code>min.insync.replicas</code> is the setting that actually encodes
+your durability requirement — and why it must be set per topic, not just
+per cluster.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="consumer-groups-rebalancing-and-the-classic-footgun">Consumer groups, rebalancing, and the classic footgun<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#consumer-groups-rebalancing-and-the-classic-footgun" class="hash-link" aria-label="Direct link to Consumer groups, rebalancing, and the classic footgun" title="Direct link to Consumer groups, rebalancing, and the classic footgun" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/consumer-rebalance.svg" alt="The max.poll.interval footgun: a consumer polls a batch of 500 records, spends longer than max.poll.interval.ms processing it, is declared failed, and its partitions move to another member while it is still working, so the same records are processed twice." width="100%"></figure>
+<table><thead><tr><th>Consumer setting</th><th>4.x default</th><th>Note</th></tr></thead><tbody><tr><td><code>group.protocol</code></td><td><code>classic</code></td><td><code>consumer</code> selects the KIP-848 protocol, which you opt into.</td></tr><tr><td><code>session.timeout.ms</code></td><td><code>45000</code></td><td>Classic protocol only; the consumer protocol uses the broker's <code>group.consumer.session.timeout.ms</code> (default <code>45000</code>).</td></tr><tr><td><code>heartbeat.interval.ms</code></td><td><code>3000</code></td><td>Classic protocol only; the consumer protocol uses <code>group.consumer.heartbeat.interval.ms</code> (default <code>5000</code>).</td></tr><tr><td><code>max.poll.interval.ms</code></td><td><code>300000</code></td><td>The maximum delay between <code>poll()</code> calls.</td></tr><tr><td><code>max.poll.records</code></td><td><code>500</code></td><td>Records handed to you per poll.</td></tr><tr><td><code>enable.auto.commit</code></td><td><code>true</code></td><td></td></tr><tr><td><code>auto.offset.reset</code></td><td><code>latest</code></td><td><strong>A new group starts at the end of the log.</strong></td></tr></tbody></table>
+<ul>
+<li class=""><strong>The partition is the unit of parallelism.</strong> One partition is consumed by
+exactly one member of a group. A group with 20 members and 8 partitions has
+12 members doing nothing. Scaling a consumer means adding partitions (or
+adding <em>topics</em>), not adding instances.</li>
+<li class=""><strong>The footgun is arithmetic, not folklore.</strong> <code>max.poll.records=500</code> and
+<code>max.poll.interval.ms=300000</code>. If 500 records take more than five minutes to
+process — a slow downstream call, a rate-limited API, a GC pause, a cold
+cache — the consumer is declared failed, the group rebalances, and its
+partitions move to another member <strong>while the first consumer is still
+processing them</strong>. Now the same records are processed twice, concurrently,
+and the original consumer's commit fails with <code>CommitFailedException</code>.</li>
+<li class=""><strong>The fix is not "raise the timeout."</strong> Raise it if you must, but the real
+fix is to (a) take a smaller batch (<code>max.poll.records</code>), (b) keep the
+per-batch processing time well under the poll interval, (c) hand long work
+to a separate executor and commit offsets only for what has actually
+finished, and (d) use <strong>static membership</strong> (<code>group.instance.id</code>) so a
+restarting consumer keeps its partitions and a deploy does not trigger a
+rebalance at all.</li>
+<li class=""><strong>Rebalance storms.</strong> A rolling deploy of <em>N</em> consumers causes <em>N</em>
+rebalances, and under the classic protocol the default <strong>eager</strong> assignor
+stops the world while each one happens. Use
+<code>partition.assignment.strategy=CooperativeStickyAssignor</code> so partitions are
+moved incrementally and only the affected ones are revoked, or move to
+<code>group.protocol=consumer</code> (KIP-848), where the <em>broker</em> does the assignment
+and does it incrementally.</li>
+<li class=""><strong><code>onPartitionsRevoked</code> is the last safe moment</strong> to flush and commit before
+another member takes over. Work that is still in flight at that point will
+be handed to somebody else.</li>
+<li class=""><strong><code>group.coordinator.rebalance.protocols</code> is deprecated in 4.3</strong> and will be
+removed. Plan for the new protocol rather than for that flag.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="offsets--where-the-data-actually-disappears">Offsets — where the data actually disappears<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#offsets--where-the-data-actually-disappears" class="hash-link" aria-label="Direct link to Offsets — where the data actually disappears" title="Direct link to Offsets — where the data actually disappears" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/offset-commit.svg" alt="Offset commit ordering: committing the offset before the side effect loses work on a crash, while committing after the side effect duplicates it, and auto-commit can commit past records that were never processed." width="100%"></figure>
+<ul>
+<li class="">Offsets live in <strong><code>__consumer_offsets</code></strong>, a compacted internal topic (RF 3
+by default). The group coordinator owns the <em>assignment</em>; <code>__consumer_offsets</code>
+owns the <em>position</em>.</li>
+<li class=""><strong>Commit order decides whether you lose or duplicate.</strong> Processing first and
+committing second gives <strong>at-least-once</strong> — a crash in between replays the
+batch, which is the safe direction. Committing first and processing second
+gives <strong>at-most-once</strong> — a crash in between <em>loses</em> the batch, which is the
+dangerous direction. Choose deliberately; the safe default is to duplicate.</li>
+<li class=""><strong>Auto-commit commits the position of the last poll</strong>, not the last record
+you processed. With slow processing, auto-commit can commit <em>past</em> records
+you never finished — silent data loss, with no error anywhere. Either
+disable it (<code>enable.auto.commit=false</code>) and commit explicitly after
+processing, or accept that it is only safe for at-most-once workloads.</li>
+<li class=""><strong><code>auto.offset.reset=latest</code> is the default.</strong> A brand-new consumer group
+starts at the <em>end</em> of the log and skips everything already written. That is
+right for a live tail and catastrophic for a consumer that must replay
+history. Set <code>earliest</code> where replay matters, and be explicit about it.</li>
+<li class=""><strong>Retention can invalidate a committed offset.</strong> If the group's committed
+offset points at data that retention has already deleted, Kafka does not
+error — the consumer silently starts at the log start and reprocesses
+everything still there. A duplicate storm with no alarm. The group must
+finish inside the retention window, or the window must be sized for the
+group's worst-case outage.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="retention-storage-and-tiered-storage">Retention, storage, and tiered storage<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#retention-storage-and-tiered-storage" class="hash-link" aria-label="Direct link to Retention, storage, and tiered storage" title="Direct link to Retention, storage, and tiered storage" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/retention-storage.svg" alt="How retention works: the log is a sequence of segments, time-based and size-based retention delete whole segments, log compaction keeps the last value per key, and tiered storage moves cold segments to object storage." width="100%"></figure>
+<ul>
+<li class=""><strong>The log is a sequence of segments</strong> (<code>log.segment.bytes</code>, default 1 GiB).
+Retention deletes whole segments — never a record inside one. That is why
+your effective retention is "up to one segment more than you asked for".</li>
+<li class=""><strong>Time-based and size-based retention both apply</strong>, and whichever fires
+first deletes the segment. <code>retention.ms</code> defaults to 7 days. Setting only
+one of the two lets an unbounded topic fill the disk.</li>
+<li class=""><strong>Log compaction keeps the last value per key</strong> and removes older ones. Use
+it for state-like topics — <code>__consumer_offsets</code>, Streams changelogs,
+compacted snapshots — and never for an event log, because compaction
+destroys the intermediate values an event consumer needs.</li>
+<li class=""><strong>Tiered storage</strong> (KIP-405) moves cold segments to object storage. It is a
+broker-level switch (<code>remote.log.storage.system.enable</code>) <em>plus</em> a per-topic
+switch (<code>remote.storage.enable</code>), with <code>local.retention.ms</code> controlling how
+long data stays on local disk. The trade is cheap storage against a slower
+read path — and 4.3.2 had to fix <strong>two potential data-loss issues</strong> in
+exactly this area (size-based retention and time-index truncation). Use a
+supported patch release and <em>test a restore</em>.</li>
+<li class=""><strong>Disk is the constraint that actually bites.</strong> A broker that cannot keep up
+with the write rate stalls the producer, the producer's <code>buffer.memory</code>
+fills, and then <code>max.block.ms</code> fires and your request thread blocks. Watch
+disk I/O wait, not just free space.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="exactly-once--and-the-trap-inside-it">Exactly-once — and the trap inside it<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#exactly-once--and-the-trap-inside-it" class="hash-link" aria-label="Direct link to Exactly-once — and the trap inside it" title="Direct link to Exactly-once — and the trap inside it" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/exactly-once.svg" alt="The three ingredients of exactly-once in Kafka: an idempotent producer, a transaction that writes the output and commits the consumer offsets atomically, and a consumer reading with isolation.level=read_committed so aborted records are never published." width="100%"></figure>
+<ul>
+<li class=""><strong>The three ingredients</strong>, all of which must be present:
+<code>enable.idempotence=true</code> on the producer, a <strong>transaction</strong> that writes the
+output and commits the consumer offsets atomically, and
+<code>isolation.level=read_committed</code> on the consumer.</li>
+<li class=""><strong>The transaction is the load-bearing part.</strong> It is what makes the output
+write and the offset commit one atomic unit. Without it, "exactly-once"
+degenerates into at-least-once with an idempotent producer.</li>
+<li class=""><strong>The trap: <code>read_uncommitted</code> is the default, and it shows you aborted
+records.</strong> If a transaction aborts, its records are still physically in the
+log until the transaction markers are cleaned up, and a <code>read_uncommitted</code>
+consumer will read them and publish them. Set <code>isolation.level=read_committed</code>
+or your exactly-once pipeline will emit records you explicitly rolled back.</li>
+<li class=""><strong><code>read_committed</code> has a second consequence: the last stable offset.</strong> A
+consumer stops at the LSO. If a producer crashes mid-transaction and leaves
+the transaction open, consumers <strong>stall</strong> until <code>transaction.timeout.ms</code>
+(default 60 s) expires and the transaction is aborted. This is the "my
+consumer mysteriously stopped" incident, and it is usually a zombie
+transaction, not a slow consumer.</li>
+<li class=""><strong>The scope limit.</strong> Kafka's exactly-once covers the Kafka-to-Kafka cycle.
+It does <strong>not</strong> make an external side effect exactly-once — a charge, an
+email, an HTTP call. Kafka cannot atomically commit an offset and a
+Postgres write. For those, use the <strong>outbox pattern</strong>: write the business
+row and the outbox row in one database transaction, and let a relay publish
+the outbox. An idempotency key on the downstream side remains the
+belt-and-braces.</li>
+<li class=""><strong>Kafka Streams' <code>processing.guarantee=exactly_once</code></strong> uses exactly this
+machinery: a transaction over the output topic and the offset commit, plus a
+changelog topic for the state stores. The changelog needs the same
+<code>replication.factor=3</code> and <code>min.insync.replicas=2</code> as everything else — a
+changelog with RF 1 destroys the guarantee it is there to provide.</li>
+<li class=""><strong>Kafka 4.4 adds transactional state stores</strong> (KIP-892): state stores can
+now participate in the transaction, enabled with
+<code>enable.transactional.statestores</code>, which defaults to <strong><code>false</code></strong>.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="schemas--the-contract-that-breaks-at-3-am">Schemas — the contract that breaks at 3 a.m.<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#schemas--the-contract-that-breaks-at-3-am" class="hash-link" aria-label="Direct link to Schemas — the contract that breaks at 3 a.m." title="Direct link to Schemas — the contract that breaks at 3 a.m." translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/schema-evolution.svg" alt="Schema evolution and the compatibility modes: backward, forward, full and none, showing which side can read which version and which changes each mode accepts." width="100%"></figure>
+<ul>
+<li class=""><strong>Kafka stores bytes.</strong> It never checks that your producer and your consumer
+agree on what those bytes mean. That is the entire reason a Schema Registry
+exists — and the reason "it worked yesterday" is not an argument.</li>
+<li class=""><strong>The compatibility modes:</strong>
+<ul>
+<li class=""><strong>BACKWARD</strong> — a consumer on the new schema can read data written with the
+old one. The right default when you control the consumers.</li>
+<li class=""><strong>FORWARD</strong> — a consumer on the old schema can read data written with the
+new one. The right default when <em>someone else</em> consumes your topic and
+will upgrade later.</li>
+<li class=""><strong>FULL</strong> — both directions. The strictest and the most disruptive.</li>
+<li class=""><strong>NONE</strong> — no checks. Which is how a breaking change reaches production.</li>
+</ul>
+</li>
+<li class=""><strong>What actually breaks:</strong> removing a field, renaming a field, or changing a
+field's type. Adding a field <em>with a default</em> is fine under BACKWARD;
+making a field optional is BACKWARD-compatible only if the consumer can
+genuinely cope with it missing.</li>
+<li class=""><strong>Avro, Protobuf and JSON Schema</strong> all work. Pick one and enforce it.
+Protobuf's own wire format tolerates more changes than the registry will
+let you through, so with Protobuf the registry <em>is</em> the compatibility
+enforcement — which is the point of using it.</li>
+<li class=""><strong>Register the schema in the same deploy as the code that produces it.</strong> A
+producer that starts writing v2 before the consumers are upgraded is the
+classic version-skew incident, and the registry's compatibility check is
+what stops it — if you use it.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="kafka-connect-and-kafka-streams">Kafka Connect and Kafka Streams<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#kafka-connect-and-kafka-streams" class="hash-link" aria-label="Direct link to Kafka Connect and Kafka Streams" title="Direct link to Kafka Connect and Kafka Streams" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/connect-streams.svg" alt="Kafka Connect moving data into and out of Kafka with source and sink connectors, and Kafka Streams running a topology inside an application with state stores and a changelog topic." width="100%"></figure>
+<ul>
+<li class=""><strong>Connect moves data in and out.</strong> A <em>source</em> connector reads an external
+system into a topic; a <em>sink</em> connector writes a topic to an external
+system. Two concerns dominate production work: the connector's <strong>offset
+semantics</strong>, and the fact that a <strong>sink to an external database is
+at-least-once</strong> unless the connector supports idempotency or you build
+deduplication in yourself.</li>
+<li class=""><strong>Exactly-once for a source connector is opt-in and partial.</strong>
+<code>exactly.once.source.support</code> defaults to <strong><code>disabled</code></strong>; enabling it
+cluster-wide gives exactly-once only from the connectors that implement it.
+The rest silently stay at-least-once.</li>
+<li class=""><strong>Connect's internal topics are created for you</strong> —
+<code>config.storage.topic</code>, <code>offset.storage.topic</code> and <code>status.storage.topic</code>,
+each with its own replication-factor setting
+(<code>config.storage.replication.factor</code>,
+<code>offset.storage.replication.factor</code>,
+<code>status.storage.replication.factor</code>). Those default to <strong>3</strong>, which is what
+you want; the trap is <code>-1</code>, which means "use the broker's
+<code>default.replication.factor</code> instead" — and on a cluster where that is still
+<code>1</code>, your Connect offsets topic becomes a single point of failure that
+nobody is watching. Since 4.4,
+<code>internal.topics.automatic.creation.enable</code> (default <strong><code>true</code></strong>, KIP-1209)
+lets you turn the auto-creation off and pre-create those topics yourself.</li>
+<li class=""><strong>Connect's REST API is an admin plane.</strong> It creates connectors, reads
+their configurations, and has historically leaked secrets.
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-116593</a> (configuration
+provider values exposed through the validation endpoint) and
+CVE-2026-115644 (an admin REST authentication bypass) are exactly this
+class of bug. Keep the REST API on a separate listener, behind
+authentication, and never publicly reachable.</li>
+<li class=""><strong>Streams is a library, not a service.</strong> It runs inside your application,
+with a state store on local disk (<code>state.dir</code>) that is a <em>cache of the
+changelog</em>, not the system of record. Size it for the working set.</li>
+<li class=""><strong>4.3.1 fixed a critical Kafka Streams RocksDB native memory leak</strong>
+(KAFKA-20616). If you run RocksDB state stores on 4.3.0, upgrade — this is
+the kind of fix that shows up as a slow OOM on a node you cannot explain.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="security-baseline">Security baseline<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#security-baseline" class="hash-link" aria-label="Direct link to Security baseline" title="Direct link to Security baseline" translate="no">​</a></h2>
+<ul>
+<li class=""><strong>Transport.</strong> TLS on every listener. <code>SSL</code> or <code>SASL_SSL</code>, never
+<code>PLAINTEXT</code> across a host boundary. SCRAM over plaintext is replayable
+(<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2024-56128</a>), so SCRAM
+belongs with TLS, not instead of it.</li>
+<li class=""><strong>Authentication.</strong> SASL/SCRAM-SHA-512, or OAUTHBEARER with a JWKS
+endpoint — <strong>and check that the JWKS endpoint is actually configured.</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-110985</a> is the case
+that should frighten you: with <code>sasl.oauthbearer.jwks.endpoint.url</code> unset,
+the broker <strong>silently</strong> falls back to a validator that does not verify the
+JWT signature, algorithm or issuer, and starts with no warning at all. A
+forged <code>alg:none</code> token becomes a full cluster takeover. Verify the URL is
+set, and that issuer and audience are validated
+(CVE-2026-110952).</li>
+<li class=""><strong>Authorization.</strong> The <code>StandardAuthorizer</code> with per-topic ACLs: one
+principal per application, <code>Read</code>/<code>Write</code>/<code>Describe</code>/<code>Create</code> on its own
+topics, <code>Read</code> on its own consumer group, <code>Describe</code> on the cluster.
+CVE-2026-41115 was an improper authorization check in
+<code>CONSUMER_GROUP_DESCRIBE</code> — review your group ACLs for least privilege.</li>
+<li class=""><strong>Run the broker as a low-privilege OS user.</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-112375</a> let an
+authenticated principal with <em>no</em> grants read arbitrary broker files and
+environment variables through <code>IncrementalAlterConfigs</code>. The fix is in
+4.2.2 / 4.3.2 / 4.4.0 — and the defence in depth is a broker process that
+simply cannot read your keystore.</li>
+<li class=""><strong>The October 2026 batch.</strong> Several CVEs were announced on <strong>28 October
+2026</strong> and fixed in <strong>4.2.2, 4.3.2 and 4.4.0</strong>, including broker
+out-of-memory amplification in request parsing that happens <em>before</em>
+authentication (CVE-2026-111108, CVE-2026-111115), unbounded allocation
+when decoding compressed batches (CVE-2026-114349), and unbounded allocations
+in Streams and client deserializers (CVE-2026-111551). If you are on 4.1.x,
+this is your upgrade.</li>
+<li class=""><strong>And one that upgrading alone does not fix.</strong> CVE-2026-114349's mitigation
+is to set <strong><code>max.decompressed.message.bytes</code></strong> to a bounded value; its
+default is effectively unlimited (~2 GiB) for backward compatibility, so an
+upgraded broker is still exposed until you set it. A ~90-byte crafted
+compressed request can otherwise declare a 2 GiB body and OOM the broker —
+and on a broker started with <code>-XX:+ExitOnOutOfMemoryError</code> it terminates the
+JVM. Worse, in a compacted topic the crafted record kills the <strong>log
+cleaner</strong>, which is not restarted; with the default single cleaner thread,
+compaction then stops for the whole broker, including <code>__consumer_offsets</code>
+and <code>__transaction_state</code>, and the condition persists across restarts.</li>
+<li class=""><strong>The producer client bug worth knowing.</strong>
+<a href="https://kafka.apache.org/community/cve-list/" target="_blank" rel="noopener noreferrer" class="">CVE-2026-35554</a> (fixed in
+3.9.2, 4.0.2, 4.1.2, 4.2.0) was a buffer-pool race that could deliver a
+message to the <strong>wrong topic</strong> with no error reported at all. That is a
+correctness bug, not a security one, and it is silent.</li>
+<li class=""><strong>Client libraries ship separately.</strong> <code>kafka-clients</code> is what your
+application actually runs, and several 2026 CVEs are client-side. Keep the
+client version in step with the broker.</li>
+<li class=""><strong>Log level is a security setting.</strong> The <code>NetworkClient</code> component logs
+entire requests and responses at <code>DEBUG</code> — including <code>SaslAuthenticate</code>
+payloads (CVE-2026-33558). Keep it at <code>INFO</code>.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="observability-and-troubleshooting">Observability and troubleshooting<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#observability-and-troubleshooting" class="hash-link" aria-label="Direct link to Observability and troubleshooting" title="Direct link to Observability and troubleshooting" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/lag-debugging.svg" alt="A debugging order for consumer lag: check whether the consumer is alive, whether the lag is on one partition or all of them, whether the producer is throttling, and whether the broker is the bottleneck on disk or network." width="100%"></figure>
+<ul>
+<li class=""><strong>Consumer lag is the headline metric.</strong>
+<code>kafka-consumer-groups.sh --describe --group &lt;g&gt;</code> shows <code>CURRENT-OFFSET</code>,
+<code>LOG-END-OFFSET</code> and <code>LAG</code> per partition. The <em>shape</em> of the lag tells you
+the cause: an <strong>evenly spread</strong> lag is a throughput problem; a lag
+<strong>concentrated in one partition</strong> is a hot key, a stuck consumer, or a
+partition whose leader is degraded.</li>
+<li class=""><strong>Work the four questions in order:</strong>
+<ol>
+<li class="">Is the consumer running at all? (A group with no live members shows lag
+growing on every partition.)</li>
+<li class="">Is it one partition or all of them? (One partition → hot key or a
+partitioned outage. All of them → throughput or the producer.)</li>
+<li class="">Is the <strong>producer</strong> the bottleneck? (<code>RecordQueueTimeAvgMs</code>, the
+<code>buffer-available</code> gauge, the record reject rate.)</li>
+<li class="">Is the <strong>broker</strong> the bottleneck? (Request handler idle %, network
+processor idle %, log flush latency, disk I/O wait.)</li>
+</ol>
+</li>
+<li class=""><strong>Watch producer throttling.</strong> If the broker is throttling producers
+(the quota or the <code>produce</code> throttle), adding consumer capacity changes
+nothing at all. Look at the difference between the record send rate and the
+record reject rate.</li>
+<li class=""><strong>Watch <code>UnderReplicatedPartitions</code> and <code>OfflinePartitionsCount</code>.</strong> A
+non-zero URP means the ISR is degraded — and with
+<code>min.insync.replicas=2</code> it also means writes are being rejected right now.</li>
+<li class=""><strong>The three latencies that explain most "Kafka got slow":</strong>
+<code>request-latency</code> (p99 of <code>Produce</code> and <code>Fetch</code>), <code>log-flush-latency-ms</code>
+(disk), and GC pause time. If you only have three dashboards, those are
+them.</li>
+<li class=""><strong>The CLIs worth memorising:</strong> <code>kafka-cluster.sh api-versions</code> (replaces the
+deprecated <code>kafka-broker-api-versions.sh</code>), <code>kafka-consumer-groups.sh --describe</code>, <code>kafka-topics.sh --describe --under-replicated-partitions</code>, and
+<code>kafka-producer-perf-test.sh</code> — which in 4.4 gained <code>--record-key-range</code>
+and <code>--key-distribution</code>, so you can <em>reproduce</em> a key skew instead of
+guessing at it.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="running-kafka-under-kubernetes">Running Kafka under Kubernetes<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#running-kafka-under-kubernetes" class="hash-link" aria-label="Direct link to Running Kafka under Kubernetes" title="Direct link to Running Kafka under Kubernetes" translate="no">​</a></h2>
+<figure style="text-align:center;margin:1.5rem 0"><img src="https://whereq.github.io/img/kafka/k8s-brokers.svg" alt="Running Kafka on Kubernetes: a StatefulSet with one volume per broker, a heap sized well below the pod limit so the page cache can do its work, and an odd-sized KRaft controller quorum spread across zones." width="100%"></figure>
+<p>A Kafka broker is a <strong>stateful, disk-bound</strong> workload, and the Kubernetes
+mistakes are specific:</p>
+<ul>
+<li class=""><strong>StatefulSet, one PVC per broker, <code>local</code> storage class.</strong> The page cache
+is the broker's buffer; it must not live on a network volume.</li>
+<li class=""><strong>Size the heap well below the pod limit.</strong> Kafka is designed to use the
+OS page cache. The long-standing convention is roughly 6 GiB of heap on a
+24 GiB machine — the rest is page cache, and the page cache is what makes
+Kafka fast. A heap sized to the pod limit pushes the page cache out and
+turns every read into disk I/O.</li>
+<li class=""><strong>The KRaft controllers are the metadata quorum.</strong> An odd number (3 or 5),
+spread across zones, with their own storage and their own
+<code>controller.quorum.voters</code> — or <code>controller.quorum.bootstrap.servers</code> for a
+dynamic quorum. They are small processes and they are <em>the</em> quorum: losing
+two of three is a cluster-wide outage. Since 4.4 they can be unregistered
+(KIP-1312) rather than scaled down.</li>
+<li class=""><strong>The storage-format trap (KIP-1170).</strong> Since 4.4, a storage directory
+formatted by <code>kafka-storage</code> is <strong>not forward-compatible</strong>: the broker must
+be the same version as, or newer than, the tool that formatted it,
+<em>regardless of</em> the <code>--release-version</code> you passed at format time. Two
+practical consequences: <strong>you cannot roll a broker back</strong> below the version
+that formatted its directory, and you cannot use a newer <code>kafka-storage</code> to
+format a directory for an older broker. Format with the version you will
+actually run.</li>
+<li class=""><strong>Graceful shutdown is not optional.</strong> A broker should leave the ISR and
+move its partition leaders away before the pod is killed. Without a
+<code>preStop</code> hook and enough termination grace, every rolling deploy creates an
+under-replicated partition — and with <code>min.insync.replicas=2</code>, a burst of
+rejected writes that looks exactly like a broker outage.</li>
+<li class=""><strong>Anti-affinity and topology spread.</strong> Brokers on distinct nodes, and the
+controllers more so than the brokers.</li>
+</ul>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="a-senior-design-framework">A senior design framework<a href="https://whereq.github.io/blog/Kafka-Production-Deep-Dive#a-senior-design-framework" class="hash-link" aria-label="Direct link to A senior design framework" title="Direct link to A senior design framework" translate="no">​</a></h2>
+<p>For almost any Kafka architecture question, answer in this order — it is the
+difference between "we use Kafka" and a design that survives production:</p>
+<ol>
+<li class=""><strong>Requirement &amp; delivery guarantee</strong> (at-least-once? exactly-once? what is
+the RPO, and what is the <em>business</em> cost of a duplicate?)</li>
+<li class=""><strong>Topic &amp; partition design</strong> (count, key scheme, how it grows)</li>
+<li class=""><strong>Record schema &amp; compatibility mode</strong></li>
+<li class=""><strong>Producer configuration</strong> (acks, idempotence, transactions, batching,
+limits)</li>
+<li class=""><strong>Replication &amp; durability</strong> (RF, <code>min.insync.replicas</code>,
+<code>unclean.leader.election.enable</code>)</li>
+<li class=""><strong>Consumer group &amp; assignment</strong> (group id, protocol, assignor, static
+membership)</li>
+<li class=""><strong>Offset management &amp; side-effect idempotency</strong> (commit order, outbox,
+dedupe keys)</li>
+<li class=""><strong>Retention &amp; storage</strong> (time and size, compaction, tiered storage)</li>
+<li class=""><strong>Security &amp; isolation</strong> (TLS, SASL, ACLs, one principal per application)</li>
+<li class=""><strong>Capacity &amp; failure behaviour</strong> (hot keys, rebalance storms, broker loss,
+disk pressure)</li>
+<li class=""><strong>Observability &amp; runbooks</strong> (lag, URP, throttling, alerts)</li>
+</ol>
+<p>Five rules worth memorizing:</p>
+<ul>
+<li class=""><strong>Order is per partition.</strong> Everything else is inference.</li>
+<li class=""><strong><code>acks=all</code> without <code>min.insync.replicas</code> is not durability</strong> — it is a
+latency setting.</li>
+<li class=""><strong>Commit the offset <em>after</em> the side effect.</strong> A duplicate is recoverable; a
+silent loss is not.</li>
+<li class=""><strong>Kafka's exactly-once stops at the Kafka boundary.</strong> External effects need
+an outbox and an idempotency key.</li>
+<li class=""><strong>Partition count and key scheme are one-shot decisions.</strong> They are the
+hardest things to change later, and the easiest to get wrong early.</li>
+</ul>
+<hr>
+<p>Kafka 4.4 is a better Kafka than the one you started with: KRaft-only,
+transactions everywhere, share groups with dead-letter queues, a new consumer
+protocol, and a security posture that got a great deal of attention in October
+2026. None of it changes the physics. A partition is still a single ordered log
+on a single leader. An offset still points at a position in a log that
+retention is allowed to delete. A consumer that stops polling still loses its
+partitions. A producer that retries still duplicates.</p>
+<p>The teams that run Kafka well are not the ones who memorised the defaults —
+they are the ones who decided <strong>what the guarantee was</strong>, <strong>which partition the
+key lands in</strong>, <strong>what happens when the consumer is slow</strong>, and <strong>what happens
+when the write is retried</strong>, before the traffic arrived.</p>
+<p><strong>Design the guarantee, not just the pipeline.</strong></p>]]></content:encoded>
+            <category>kafka</category>
+            <category>kafka-4</category>
+            <category>event-streaming</category>
+            <category>distributed-systems</category>
+            <category>producer</category>
+            <category>consumer-groups</category>
+            <category>exactly-once</category>
+            <category>backend</category>
+            <category>production</category>
+            <category>deep-dive</category>
+        </item>
         <item>
             <title><![CDATA[Redis 生产实战 —— 面向 Redis 8 的深度指南：集群内幕、热键、大键，以及为故障而设计]]></title>
             <link>https://whereq.github.io/blog/Redis-Production-Deep-Dive-CN</link>
@@ -2630,229 +3688,6 @@ machine in one file, as <a class="" href="https://whereq.github.io/blog/WhereQ-D
             <category>whereq</category>
             <category>gamepad</category>
             <category>game-mode</category>
-        </item>
-        <item>
-            <title><![CDATA[WhereQ-DOSBox：装进口袋的 DOS 机器]]></title>
-            <link>https://whereq.github.io/blog/WhereQ-DOSBox-CN</link>
-            <guid>https://whereq.github.io/blog/WhereQ-DOSBox-CN</guid>
-            <pubDate>Fri, 20 Nov 2026 00:00:00 GMT</pubDate>
-            <description><![CDATA[<ThemedImage]]></description>
-            <content:encoded><![CDATA[<figure style="text-align:center;margin:0 0 2rem"><img src="https://whereq.github.io/img/apps/whereq-dosbox-logo.png" alt="WhereQ-DOSBox" class="themedComponent_mlkZ themedComponent--light_NVdE" width="300"><img src="https://whereq.github.io/img/apps/whereq-dosbox-logo-transparent.png" alt="WhereQ-DOSBox" class="themedComponent_mlkZ themedComponent--dark_xIcU" width="300"></figure>
-<p>手机屏幕中间那幅画面是 4:3 的，两侧各留一条黑边。那两条黑边没有浪费——键盘就长在那里。画面本身是一块蓝色的 DOS 欢迎横幅，和一个提示符：</p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">C:\&gt;</span><br></div></code></pre></div></div>
-<p>光标一闪一闪。它不解释自己，也不需要解释。</p>
-<p>这是一台 1994 年的机器——486、声卡、两个键的鼠标——现在一只手就能握住。我当年敲进去的那些命令还在：<code>cd</code>、<code>dir</code>、<code>copy</code>、<code>mount c .</code>。它之所以还能用，是因为它<strong>就是</strong>那台机器：DOSBox r4305 以原生库的形式跑在 APK 里，不在浏览器标签页里，不在 WebView 里。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="看着它跑">看着它跑<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E7%9C%8B%E7%9D%80%E5%AE%83%E8%B7%91" class="hash-link" aria-label="Direct link to 看着它跑" title="Direct link to 看着它跑" translate="no">​</a></h2>
-<div style="position:relative;width:100%;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:2px"><iframe src="https://www.youtube-nocookie.com/embed/IttWMbYYQeI" title="WhereQ-DOSBox running on an Android phone — a DOS game on screen, with music under it" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen=""></iframe></div>
-<p align="center"><sub>中间是 FIFA 96，两侧黑边里是两块掌机式按键，下面是 1990 世界杯主题曲。屏幕上的一切都是真正的 DOSBox 核心，以原生库的形式跑在 APK 里。</sub></p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="这台机器">这台机器<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E8%BF%99%E5%8F%B0%E6%9C%BA%E5%99%A8" class="hash-link" aria-label="Direct link to 这台机器" title="Direct link to 这台机器" translate="no">​</a></h2>
-<p>WhereQ-DOSBox 是 DOSBox 的<strong>原生 Android 移植版</strong>。核心是 SDL2 分支的 DOSBox r4305，从 <a href="https://github.com/dreamlayers/em-dosbox" target="_blank" rel="noopener noreferrer" class="">Em-DOSBox</a>（Boris Gjenero 的 Emscripten 版）引入，用 NDK 和 CMake 编译成 <code>libdosbox.so</code>，就装在 APK 里面。</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-dos-boot-prompt.png" alt="WhereQ-DOSBox 横屏运行的样子：中间是 DOSBox 欢迎横幅和 C:\> 提示符，左边和右边各一块屏幕键盘。" width="760"></p>
-<p align="center"><sub>欢迎横幅和 C:&gt; 提示符。触摸就是 DOS 鼠标，按键直接敲进 DOSBox。</sub></p>
-<p>它跑在 <code>arm64-v8a</code>、<code>armeabi-v7a</code> 和 <code>x86_64</code> 上——一个 APK 三种 ABI——要求 <strong>Android 6.0</strong> 及以上。许可证是 <strong>GPL-2.0</strong>：DOSBox 核心本来就是 GPLv2，这个选择没有商量余地。应用不收集任何数据，也没有申请 <code>INTERNET</code> 权限，所以它连把东西发出去的能力都没有。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="启动器与bundle">启动器与「bundle」<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E5%90%AF%E5%8A%A8%E5%99%A8%E4%B8%8Ebundle" class="hash-link" aria-label="Direct link to 启动器与「bundle」" title="Direct link to 启动器与「bundle」" translate="no">​</a></h2>
-<p>屏幕键盘上的 <strong>File</strong> 按钮打开启动器。一个 bundle 是一个 <code>.zip</code> 压缩包，里面装着 DOS 软件：游戏、工具、字符界面的程序都行。叫它 bundle 而不是「游戏」，是因为它未必是游戏。</p>
-<p>三条路进去：用系统文件选择器 <em>Install a bundle (.zip)</em>；<em>install all bundles from a folder</em>，一次性装下某个文件夹里的所有 bundle；或者在文件管理器里选择 <em>Open with WhereQ-DOSBox</em>。三条路都不需要存储权限——访问权是系统选择器给的，应用只看得见你亲手选中的那个文件。</p>
-<p>bundle 会解压到 <code>C:\GAMES\&lt;n&gt;</code>，并生成一个 <code>RUN.BAT</code>；起点猜错了，可以用 <strong>Start file…</strong> 手动挑一个。文件按 DOS 的 8.3 名字存放：大写，八个字符加三个。这一点不是装饰：DOSBox 会缓存目录列表，所以名字是 DOS 写得出来的文件，在模拟器启动之后照样找得到——程序找 <code>RESOURCE.CFG</code>，它就落在 <code>RESOURC.CFG</code>，和真 DOS 上一样。</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-launcher.png" alt="WhereQ-DOSBox 的启动器：Files 面板，上方是 Install a bundle (.zip) 和 Install all bundles from a folder 两个按钮，页脚是许可证和隐私政策的入口。" width="760"></p>
-<p align="center"><sub>启动器。两个入口，页脚是许可证和隐私政策。</sub></p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="键盘是一台掌机">键盘是一台掌机<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E9%94%AE%E7%9B%98%E6%98%AF%E4%B8%80%E5%8F%B0%E6%8E%8C%E6%9C%BA" class="hash-link" aria-label="Direct link to 键盘是一台掌机" title="Direct link to 键盘是一台掌机" translate="no">​</a></h2>
-<p>DOS 画面是 4:3 且居中，横屏时两侧就有黑边，按键住在那里——像掌机那样，一边一只手，画面上什么都不压。</p>
-<p><strong>左半边</strong>是方向键组成的 D-pad、QWERTY 的左半，以及顶部的 <strong>File</strong>、<strong>Esc</strong>、<strong>Tab</strong>、<strong>RMB</strong>。<strong>右半边</strong>是 <strong>Alt</strong>、<strong>Ctrl</strong>、<strong>Shift</strong>、<strong>Space</strong>、<strong>Enter</strong>，QWERTY 的右半，以及顶部的 <strong>#+=</strong>、<strong>Fn</strong>、退格。</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-keyboard-symbols.png" alt="横屏时的两块屏幕键盘：DOS 画面在中间，左边是 File、Esc、Tab、RMB 和方向键，右边是 #+=、Fn 以及 Alt、Ctrl、Shift、Space、Enter。这一张切在标点层上，所以键面是标点。" width="900"></p>
-<p align="center"><sub>画面上什么都不压。一边一只手——这张切在 <strong>#+=</strong> 标点层上，标点占的就是字母的位置。</sub></p>
-<p>字母层自带 <code>: . / \</code>，所以敲一条 DOS 路径根本不用切层。<strong>#+=</strong> 把两半都换成标点，<strong>Fn</strong> 换出 F1–F12 和其他功能键。Ctrl、Alt、Shift 两种用法都支持：点一下，它就为下一个键待命；按住，它就是个真键——另一只拇指还能继续管方向。</p>
-<p>布局跟着屏幕走：黑边宽度至少 116 dp 才有完整的两块键盘，再窄就每边只留一列键、QWERTY 折叠着藏在下面，竖屏则是一条贴着底边的窄条。字母键在 20:9 的屏幕上约 33 dp 宽，在 18:9 上约 24 dp——最窄的机器上确实挤，但 D-pad 和动作键始终保持原尺寸。</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-keyboard-columns.png" alt="黑边太窄、放不下两块键盘时的样子：DOS 画面两侧各一列键——左边是 File、键盘图标、Esc、Tab、RMB 和方向键，右边是符号键、Bks、Alt、Ctrl、Shift、Space 和 Enter。" width="900"></p>
-<p align="center"><sub>黑边窄到 116 dp 以下，两块键盘就变成每边一列。左列的键盘图标能把整个 QWERTY 从底部折叠起来。</sub></p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-keyboard-columns-qwerty.png" alt="同样的单列布局，整个 QWERTY 从底部折叠起来：最上面一排是 Esc 和 F1 到 F6，第二排是数字，中间是整个字母区，底部是 Shift、Ctrl、Alt、Space 和方向键，左边的键盘图标亮着蓝色。" width="900"></p>
-<p align="center"><sub>QWERTY 折叠起来收在下面，盖住画面。同一个键再按一次就收回去。</sub></p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="手指就是鼠标">手指就是鼠标<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E6%89%8B%E6%8C%87%E5%B0%B1%E6%98%AF%E9%BC%A0%E6%A0%87" class="hash-link" aria-label="Direct link to 手指就是鼠标" title="Direct link to 手指就是鼠标" translate="no">​</a></h2>
-<p>DOS 鼠标有两个键，触摸屏只有一个。第一根手指按住多久，左键就保持多久，所以拖拽还是拖拽。<strong>RMB</strong> 在光标所在的位置发一次右键点击；第二根手指按在画面上，则是在那根手指自己的位置发右键。</p>
-<p>两者都是「按住」，不是「点一下」。实时读取鼠标的游戏（INT 33h AX=3 里的按键状态）会漏掉一次转瞬即逝的点击。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="game-mode按键翻成手柄">Game Mode：按键翻成手柄<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#game-mode%E6%8C%89%E9%94%AE%E7%BF%BB%E6%88%90%E6%89%8B%E6%9F%84" class="hash-link" aria-label="Direct link to Game Mode：按键翻成手柄" title="Direct link to Game Mode：按键翻成手柄" translate="no">​</a></h2>
-<p>键盘显示着的时候，打开 <strong>Caps Lock</strong>（双击 <strong>Shift</strong> 也行），敲一段人人手指里都有的暗号：</p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">↑ ↑ ↓ ↓ ← → ← → B A</span><br></div></code></pre></div></div>
-<p>按键翻面：八向 D-pad、一颗轨迹球，还有 DOS 游戏真正用来开火、跳跃和横移的 <strong>Y</strong>、<strong>X</strong>、<strong>CTRL</strong>、<strong>ALT</strong>、<strong>SPACE</strong> 和 <strong>ENT</strong>。暗号按字母实际打出的大小写匹配，所以小写的 <code>ba</code> 只会老老实实地把 <code>ba</code> 打进 DOS 提示符。</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-game-mode-hybrid.png" alt="Hybrid 档案下的 Game Mode：左边是 L-CLICK、R-CLICK 两个鼠标键，下面是八向 D-pad 和 ARROWS 按钮；右边是 Y、X、CTRL、ALT、轨迹球、SPACE 和 ENT。" width="900"></p>
-<p align="center"><sub>Game Mode。字母键盘没了，换成 D-pad 和轨迹球，还是占着原来那两条黑边。</sub></p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-game-mode-remap.png" alt="Game Mode 下的重新映射界面：左边是八向 D-pad 和 ARROWS 按钮，右边是 Y、X、ENT、USE、JUMP、FIRE 和 Fn，可以重新映射的按键描着金边。" width="900"></p>
-<p align="center"><sub>Game Mode 与重新映射界面。金色描边标出了可以重新映射的按键。</sub></p>
-<p>长按那个金色的档案按钮，选 <strong>Remap buttons…</strong>：重新映射属于这一个游戏，并且会被记住。方向键的输出可以在 <strong>ARROWS</strong>、<strong>NUMPAD</strong> 和 <strong>WASD</strong> 之间切换，按钮上写着的名字就是你当前真正拥有的那个模式。要退出 Game Mode，在方向键上敲同一段暗号、再按 <strong>X</strong>、<strong>Y</strong> 就行；手机的返回键也可以。</p>
-<p>底下是一个安静的取舍：手柄发出的 SDL 事件，和键盘发出的完全一样，程序分辨不出来。1994 年的游戏不需要学一条新的输入通路，也不会因此多一份疑心。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="存档存下整台机器">存档：存下整台机器<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E5%AD%98%E6%A1%A3%E5%AD%98%E4%B8%8B%E6%95%B4%E5%8F%B0%E6%9C%BA%E5%99%A8" class="hash-link" aria-label="Direct link to 存档：存下整台机器" title="Direct link to 存档：存下整台机器" translate="no">​</a></h2>
-<p>每个游戏有三个档位。<strong>Save</strong> 把正在运行的机器冻住——CPU、DOS 内存、显存、打开的 DOS 文件句柄、硬件定时器——<strong>Load</strong> 一键跳回那个瞬间。档位是手机上的一个文件，退出应用、重启手机都还在。</p>
-<p>声卡也是机器的一部分。FM 芯片被精确快照：包络、波形相位、LFO 计数器都在里面，一个音符从自己的中段继续，而不是从头开始；PC 喇叭回来时是安静的，不会自己嗡嗡响。<strong>Resume</strong> 恢复上一个游戏最新的那个存档，并把它的名字写在按钮上：<em>Resume STARFALL · slot 1 · 5 min ago</em>。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="把存档放到应用外面">把存档放到应用外面<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E6%8A%8A%E5%AD%98%E6%A1%A3%E6%94%BE%E5%88%B0%E5%BA%94%E7%94%A8%E5%A4%96%E9%9D%A2" class="hash-link" aria-label="Direct link to 把存档放到应用外面" title="Direct link to 把存档放到应用外面" translate="no">​</a></h2>
-<p>档位存在应用自己的存储里，而 Android 会在卸载时把它一起删掉。在手机上选一个文件夹——<strong>Config → Saves folder</strong>，或者第一次存档之后弹出来的那个邀请——之后每个档位都会镜像到那里，gzipped，和游戏文件放在一起。重新安装、换一台手机、或者不小心删掉了应用，都能找回来：游戏按名字出现在恢复列表里，存档已经躺在旁边。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="几件小事">几件小事<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E5%87%A0%E4%BB%B6%E5%B0%8F%E4%BA%8B" class="hash-link" aria-label="Direct link to 几件小事" title="Direct link to 几件小事" translate="no">​</a></h2>
-<p>设置项今天只有一个：<strong>CPU 核心</strong>。默认是 <code>auto</code>——实模式程序用解释器，受保护模式程序交给重编译（JIT）核心；也可以选 <code>normal</code>、<code>dynamic</code>、<code>simple</code>、<code>prefetch</code>，而 <code>normal</code> 是给那些在重编译核心上会犯毛病的旧程序准备的退路。</p>
-<p><strong>许可证跟着应用走</strong>：完整的 GPL v2 文本和 NOTICE 就在 APK 里，启动器页脚可以打开它们，旁边就是完整源码和隐私政策的入口。</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-licences.png" alt="应用内的许可证页面：WhereQ-DOSBox 是自由软件，采用 GNU General Public License version 2，并给出完整源码的链接。" width="760"></p>
-<p align="center"><sub>APK 里的许可证页。GPL v2 全文、NOTICE 和源码链接，全都在本地。</sub></p>
-<p><strong>返回键也管用了</strong>。从 Android 13 起，系统不再把返回键送给应用，SDL 的窗口又吞掉了漏过来的那一点，所以这个按钮曾经什么也不做。现在应用自己处理它，而且按下的顺序是有层次的：先关启动器，再退出 Game Mode，再收起键盘面板，最后才离开应用。<code>libdosbox.so</code> 的每一个可加载段也都按 <strong>16 KB 内存页</strong>对齐，因此在要求这种页大小的 64 位设备（Android 15 及以后）上也能加载。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="starfall和一个证明声音的测试">STARFALL，和一个证明声音的测试<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#starfall%E5%92%8C%E4%B8%80%E4%B8%AA%E8%AF%81%E6%98%8E%E5%A3%B0%E9%9F%B3%E7%9A%84%E6%B5%8B%E8%AF%95" class="hash-link" aria-label="Direct link to STARFALL，和一个证明声音的测试" title="Direct link to STARFALL，和一个证明声音的测试" translate="no">​</a></h2>
-<p><code>examples/game-bundle</code> 里是 <strong>STARFALL</strong>：一个用汇编写的 16 位 DOS 街机游戏，大约 5 KB，单个 <code>.COM</code> 文件，不需要任何运行时。它同时用到三样东西：VGA 图形、BIOS 键盘缓冲、PC 喇叭——所以新手装好一个 bundle、按下 <strong>Play</strong>，就能看到有东西在跑，不必先去别处找一个游戏。</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-game-starfall.png" alt="正在运行的 STARFALL：星空下一艘绿色飞船和几个橙色敌人，顶部是 SCORE、BEST 和 SHIPS，画面左右两侧是两块键盘。" width="900"></p>
-<p align="center"><sub>模拟器里的 STARFALL。两边的按键属于应用，不属于游戏。</sub></p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-opl-test.png" alt="DOSBox 里运行 OPL 测试的画面：文字屏上写着 OPL test: one sustained tone on the FM chip. Save a state, wait, load it - the tone must not restart." width="900"></p>
-<p align="center"><sub>正在跑的 OPL 测试。它在 FM 芯片上拉着一个长音，好让精确的声音快照可以被证明。</sub></p>
-<p><code>examples/opl-test-bundle</code> 不是一个游戏，是一个测试：它在 FM 芯片上编出一个持续的长音，然后等一个按键。精确的声音恢复就是靠它证明的——应用每次保存和每次加载都会往日志里写一行，这两行必须完全一致，相隔两分钟真实的芯片时间也一样。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="项目现在是什么样">项目现在是什么样<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E9%A1%B9%E7%9B%AE%E7%8E%B0%E5%9C%A8%E6%98%AF%E4%BB%80%E4%B9%88%E6%A0%B7" class="hash-link" aria-label="Direct link to 项目现在是什么样" title="Direct link to 项目现在是什么样" translate="no">​</a></h2>
-<p>Android 迁移已经完成，仓库里有一个 tag 就是这么写的：</p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">milestone/android-migration-complete</span><br></div></code></pre></div></div>
-<p>核心为三种 ABI 构建，应用层能用，存档能带走整台机器，声卡也在里面。接下来是<strong>维护</strong>：修 bug 和补文档，不再安排新功能。</p>
-<p>每一个版本的流水账——改了什么，为什么改——都写在仓库的 <code>downloads/README.md</code> 里。塑造了这个应用的几个版本，在这里都写成了故事：<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.7-CN">装进 APK 的 DOSBox</a>、<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.8-CN">整台机器装进一个文件</a>、<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.9-CN">把键盘改造成掌机</a>、<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.12-CN">活过应用的存档</a>、<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.15-CN">给拇指一个掌机</a>。<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-Announcement-CN">最初那篇公告</a>是这一切的起点，<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-User-Guide-CN">用户手册</a>是给手里拿着手机的人一步一步看的版本，<a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-Interrupts-CN">中断地图</a>则列出了模拟器回答的每一个 INT。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="还没做完的事">还没做完的事<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E8%BF%98%E6%B2%A1%E5%81%9A%E5%AE%8C%E7%9A%84%E4%BA%8B" class="hash-link" aria-label="Direct link to 还没做完的事" title="Direct link to 还没做完的事" translate="no">​</a></h2>
-<p><strong>所有验证都跑在模拟器上</strong>——API 37，x86_64。没有任何一次真机 ARM64 的运行，没有真机上的性能测试，也没有在真机上检查过 JIT 那块 RWX 代码缓存。这块缓存正是真机上的风险点：如果分配被拒绝，DOSBox 会带着 <em>Allocating dynamic cache failed</em> 直接退出，而不是自动退回解释器；那台机器上的解法是设成 <code>core=normal</code>。</p>
-<p><strong>音频延迟</strong>还没有调过——块大小和预缓冲仍然是 Emscripten 版本的数字。<strong>没有 GLES2 缩放器</strong>，画面靠的是 CPU 缩放。bundle <strong>不能导出回去</strong>，自带 <code>dosbox.conf</code> 的 bundle 也还跑不起来。<strong>没有真实手柄</strong>：代码树里没有引用任何 <code>SDL_CONTROLLER*</code>，DOSBox 用的还是老派的 <code>SDL_Joystick</code>。<strong>没有输入法，也不支持非 ASCII 文本输入</strong>——屏幕键盘发出的是键码，不是文字。</p>
-<p><code>android:allowBackup</code> 仍然是一个<strong>产品决定</strong>：私有目录里的 DOS 文件该不该参与备份？<strong>没有 R8/ProGuard 压缩</strong>，这个仓库也不产出 Play Store 的 AAB。</p>
-<p>还有一些老的 DOS 程序<strong>过不了存档恢复</strong>这一关——比如 Ultima VIII 的扩展器——因为快照还没有把 DMA 控制器、EMS/XMS 句柄表和 PIC 事件队列装进去。这是 DOS 内部结构的限制，不是应用的问题。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="怎么拿到它">怎么拿到它<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E6%80%8E%E4%B9%88%E6%8B%BF%E5%88%B0%E5%AE%83" class="hash-link" aria-label="Direct link to 怎么拿到它" title="Direct link to 怎么拿到它" translate="no">​</a></h2>
-<p>👉 <strong><a href="https://github.com/whereq/whereq-dosbox/releases" target="_blank" rel="noopener noreferrer" class="">github.com/whereq/whereq-dosbox/releases</a></strong></p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">whereq-dosbox-1.0.0.17.apk</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">size:   16 510 522 bytes (15.8 MB)</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">sha256: 796203db84f31e994c45a3965fe3919b5e7a030a5ad8e45e4a9eabbed3f4ac0a</span><br></div></code></pre></div></div>
-<p>把 APK 复制到手机上，用文件管理器打开它，Android 问起「允许安装未知应用」时允许，安装，然后打开 <strong>WhereQ-DOSBox</strong>。这个 APK 用仓库的发布密钥签名，所以以后的新版本可以直接覆盖安装。</p>
-<p>给打算自己编译的人提个醒：没有发布密钥时，Gradle 会退回调试密钥，签出来的 APK 装不到发布版上面——Android 会报 <code>INSTALL_FAILED_UPDATE_INCOMPATIBLE</code>。大家下载的那个文件，是 CI 从 tag 上构建出来的那一个。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="仓库就是文档">仓库就是文档<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E4%BB%93%E5%BA%93%E5%B0%B1%E6%98%AF%E6%96%87%E6%A1%A3" class="hash-link" aria-label="Direct link to 仓库就是文档" title="Direct link to 仓库就是文档" translate="no">​</a></h2>
-<p>这篇文章不是手册。手册是仓库本身：<a href="https://github.com/whereq/whereq-dosbox/blob/main/README.md" target="_blank" rel="noopener noreferrer" class="">README</a> 讲这个应用是什么、移植改动了核心的哪些地方；<a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/TECHNICAL-REFERENCE.md" target="_blank" rel="noopener noreferrer" class="">docs/TECHNICAL-REFERENCE.md</a> 把整个实现写在一份文档里；<a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/USER-GUIDE.md" target="_blank" rel="noopener noreferrer" class="">docs/USER-GUIDE.md</a> 是给手机主人看的指南；<a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/INTERRUPTS.md" target="_blank" rel="noopener noreferrer" class="">docs/INTERRUPTS.md</a> 是中断地图；<a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener noreferrer" class="">docs/PRIVACY.md</a> 是隐私政策，它就放在 <code>COPYING</code> 和 <code>NOTICE</code> 旁边，它的全部来历都是公开的。</p>
-<p>项目采用 <strong>GPL-2.0</strong> 许可，DOSBox 核心连同它的 <code>AUTHORS</code>、<code>ChangeLog</code>、<code>COPYING</code> 和逐文件头注释一起嵌入，许可证要求什么就是什么。</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="谢谢-dosbox">谢谢 DOSBox<a href="https://whereq.github.io/blog/WhereQ-DOSBox-CN#%E8%B0%A2%E8%B0%A2-dosbox" class="hash-link" aria-label="Direct link to 谢谢 DOSBox" title="Direct link to 谢谢 DOSBox" translate="no">​</a></h2>
-<p>没有 DOSBox 项目，这一切都不可能。</p>
-<p><strong>DOSBox</strong> 由 <a href="https://www.dosbox.com/crew.php" target="_blank" rel="noopener noreferrer" class="">DOSBox Team</a> 写成——一群志愿者把 1994 年的一套操作系统改造到之后世界造出的每一台机器上都能跑，包括那些当时还不存在的机器。他们让它活过了三十年，并免费交给任何想要它的人。WhereQ-DOSBox 只是建在他们工作之上的一层薄壳。原创力、手艺和慷慨完全属于他们。</p>
-<p>这个移植基于 <strong><a href="https://github.com/dreamlayers/em-dosbox" target="_blank" rel="noopener noreferrer" class="">Em-DOSBox</a></strong>——<a href="https://github.com/dreamlayers" target="_blank" rel="noopener noreferrer" class="">Boris Gjenero</a> 做的 DOSBox r4305 的 Emscripten 版，它又来自 <a href="https://github.com/CeRiAl" target="_blank" rel="noopener noreferrer" class="">Ismail Khatib</a> 最早那次用 Emscripten 编译 DOSBox 的尝试，并且踩着 <a href="https://github.com/kripken/" target="_blank" rel="noopener noreferrer" class="">Alon Zakai</a> 的 Emscripten 工作一路往前。窗口、音频和触摸输入由 <a href="https://github.com/libsdl-org/SDL" target="_blank" rel="noopener noreferrer" class="">Sam Lantinga</a> 的 SDL2 库承担。</p>
-<p><strong>DOSBox 是 DOSBox 项目的商标</strong>；这个移植与 DOSBox 团队没有任何隶属或背书关系。</p>
-<hr>
-<p><em>装进口袋的 DOS 机器，说到底就是这么一件事——而它花的时间，比它应该花的久。</em></p>]]></content:encoded>
-            <category>dosbox</category>
-            <category>android</category>
-            <category>emulator</category>
-            <category>retro</category>
-            <category>open-source</category>
-            <category>whereq</category>
-            <category>release</category>
-            <category>save-states</category>
-            <category>game-mode</category>
-            <category>gamepad</category>
-            <category>privacy</category>
-        </item>
-        <item>
-            <title><![CDATA[WhereQ-DOSBox: a DOS machine in your pocket]]></title>
-            <link>https://whereq.github.io/blog/WhereQ-DOSBox</link>
-            <guid>https://whereq.github.io/blog/WhereQ-DOSBox</guid>
-            <pubDate>Fri, 20 Nov 2026 00:00:00 GMT</pubDate>
-            <description><![CDATA[<ThemedImage]]></description>
-            <content:encoded><![CDATA[<figure style="text-align:center;margin:0 0 2rem"><img src="https://whereq.github.io/img/apps/whereq-dosbox-logo.png" alt="WhereQ-DOSBox" class="themedComponent_mlkZ themedComponent--light_NVdE" width="300"><img src="https://whereq.github.io/img/apps/whereq-dosbox-logo-transparent.png" alt="WhereQ-DOSBox" class="themedComponent_mlkZ themedComponent--dark_xIcU" width="300"></figure>
-<p>The picture in the middle of my phone is 4:3, with black bars on either side — and those bars are not wasted, they hold the keyboard. The picture is a blue DOS banner and a prompt:</p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">C:\&gt;</span><br></div></code></pre></div></div>
-<p>The cursor blinks. It does not explain itself, and it does not need to.</p>
-<p>This is a 1994 machine — a 486, a sound card, a two-button mouse — and it fits in one hand. Everything I used to type into it still works: <code>cd</code>, <code>dir</code>, <code>copy</code>, <code>mount c .</code>. It works because it <em>is</em> the same machine: DOSBox r4305 running as a native library inside the APK, not in a browser tab, not in a WebView. Native code, in your pocket, at native speed.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="watch-it-running">Watch it running<a href="https://whereq.github.io/blog/WhereQ-DOSBox#watch-it-running" class="hash-link" aria-label="Direct link to Watch it running" title="Direct link to Watch it running" translate="no">​</a></h2>
-<div style="position:relative;width:100%;padding-bottom:56.25%;height:0;overflow:hidden;border-radius:2px"><iframe src="https://www.youtube-nocookie.com/embed/IttWMbYYQeI" title="WhereQ-DOSBox running on an Android phone — a DOS game on screen, with music under it" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen=""></iframe></div>
-<p align="center"><sub>FIFA 96 in the middle, the two console pads in the letterbox bars either
-side, and the 1990 World Cup song under it — all of it the real DOSBox core,
-running natively inside the APK.</sub></p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-machine">The machine<a href="https://whereq.github.io/blog/WhereQ-DOSBox#the-machine" class="hash-link" aria-label="Direct link to The machine" title="Direct link to The machine" translate="no">​</a></h2>
-<p>WhereQ-DOSBox is a <strong>native Android port of DOSBox</strong>. The core is DOSBox r4305 from the SDL2 branch, imported from <a href="https://github.com/dreamlayers/em-dosbox" target="_blank" rel="noopener noreferrer" class="">Em-DOSBox</a> — Boris Gjenero's Emscripten build — and compiled for Android with the NDK and CMake into <code>libdosbox.so</code>, which ships inside the APK.</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-dos-boot-prompt.png" alt="WhereQ-DOSBox in landscape: the DOSBox welcome screen and a C:\> prompt in the middle, the two keyboard pads down the left and the right letterbox bar." width="760"></p>
-<p align="center"><sub>The welcome screen and the C:&gt; prompt. Touch moves the DOS mouse; the
-keys type into DOSBox.</sub></p>
-<p>It runs on <code>arm64-v8a</code>, <code>armeabi-v7a</code> and <code>x86_64</code> — three ABIs in one APK — and needs <strong>Android 6.0</strong> or newer. The licence is <strong>GPL-2.0</strong>, because the core is GPLv2 and that licence leaves no choice. The app collects nothing and never asks for the <code>INTERNET</code> permission, so it cannot send anything anywhere.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-launcher">The launcher<a href="https://whereq.github.io/blog/WhereQ-DOSBox#the-launcher" class="hash-link" aria-label="Direct link to The launcher" title="Direct link to The launcher" translate="no">​</a></h2>
-<p>The <strong>File</strong> button opens the launcher. A bundle is a <code>.zip</code> of DOS software — a game, a utility, a text-mode program; it is called a bundle because it need not be a game. Three ways in: <em>Install a bundle (.zip)</em> through the system file picker, <em>install all bundles from a folder</em>, or <em>Open with WhereQ-DOSBox</em> from a file manager. None of them asks for a storage permission: the picker hands out the access, and the app only sees what you picked.</p>
-<p>A bundle unpacks into <code>C:\GAMES\&lt;n&gt;</code> with a generated <code>RUN.BAT</code>; <strong>Start file…</strong> picks the entry point by hand when the guess is wrong. Files are stored under their DOS 8.3 names — upper case, eight characters plus three. That is not decoration: DOSBox caches the drive listing, so a file whose name DOS can spell is still found after the emulator started, and a program asking for <code>RESOURCE.CFG</code> ends up at <code>RESOURC.CFG</code>, as on a real DOS.</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-launcher.png" alt="The WhereQ-DOSBox launcher: the Files panel with an Install a bundle (.zip) button and an Install all bundles from a folder button, and the licence and privacy policy links in the footer." width="760"></p>
-<p align="center"><sub>The launcher. Two ways in, and the licence and the privacy policy in the
-footer.</sub></p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-keyboard-is-a-console">The keyboard is a console<a href="https://whereq.github.io/blog/WhereQ-DOSBox#the-keyboard-is-a-console" class="hash-link" aria-label="Direct link to The keyboard is a console" title="Direct link to The keyboard is a console" translate="no">​</a></h2>
-<p>The DOS picture is 4:3 and centred, so in landscape the keys live in the black bars beside it, one hand on each side, the way a handheld console is built. The <strong>left pad</strong> holds the arrow keys as a D-pad, the left half of a split QWERTY, and <strong>File</strong>, <strong>Esc</strong>, <strong>Tab</strong>, <strong>RMB</strong> along the top. The <strong>right pad</strong> holds <strong>Alt</strong>, <strong>Ctrl</strong>, <strong>Shift</strong>, <strong>Space</strong>, <strong>Enter</strong>, the right half of the QWERTY, and <strong>#+=</strong>, <strong>Fn</strong>, Backspace.</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-keyboard-symbols.png" alt="The two-pad keyboard in landscape: keys on both sides of the DOS screen — File, Esc, Tab and RMB on the left, the digits 1 to 5 and the left half of a QWERTY below them, #+=, Fn and Backspace on the right with the digits 6 to 0. Here the punctuation layer is switched on, so the keys carry the punctuation." width="900"></p>
-<p align="center"><sub>Nothing covers the picture. One hand on each side — and the <strong>#+=</strong> layer
-is on here, so the punctuation sits where the letters were.</sub></p>
-<p>The letter layer already carries <code>: . / \</code>, so a DOS path needs no layer switch. <strong>#+=</strong> swaps both halves for the punctuation, <strong>Fn</strong> for F1–F12 and the other function keys. Ctrl, Alt and Shift work both ways: <em>tap</em> one and it stays armed for the next key, <em>hold</em> it and it behaves like a real key while the other thumb steers.</p>
-<p>The layout follows the screen: a letterbox bar of at least 116 dp gets the full pads, a narrower one a single column per side and the fold-up QWERTY, portrait a slim strip along the bottom. The letter keys come to about 33 dp wide on a 20:9 screen and 24 dp on an 18:9 one.</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-keyboard-columns.png" alt="The keyboard when the letterbox bar is too narrow for the two pads: a single column of keys on each side of the DOS picture — File, the keyboard icon, Esc, Tab, RMB and the arrow keys on the left, and the symbol key, Bks, Alt, Ctrl, Shift, Space and Enter on the right." width="900"></p>
-<p align="center"><sub>Below 116 dp the pads become one column of keys per side. The keyboard
-icon in the left column folds the whole QWERTY up from the bottom.</sub></p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-keyboard-columns-qwerty.png" alt="The same columns layout with the full QWERTY folded up from the bottom: Esc and F1 to F6 on the top row, the digits on the second, the whole alphabet in the middle, and Shift, Ctrl, Alt, Space and the arrows along the bottom, with the keyboard icon lit blue on the left." width="900"></p>
-<p align="center"><sub>The QWERTY folded up out of the way, over the picture. The same key puts
-it away again.</sub></p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-finger-is-the-mouse">The finger is the mouse<a href="https://whereq.github.io/blog/WhereQ-DOSBox#the-finger-is-the-mouse" class="hash-link" aria-label="Direct link to The finger is the mouse" title="Direct link to The finger is the mouse" translate="no">​</a></h2>
-<p>A DOS mouse has two buttons and a touchscreen has one. The first finger holds the <strong>left</strong> button as long as it is down, so a drag drags. <strong>RMB</strong> sends a right click where the cursor stands, and a second finger does the same at its own position. Both are <em>held</em>, not tapped: a game that reads the mouse live — the button state at INT 33h AX=3 — misses an instantaneous click.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="game-mode-the-pads-turn-into-a-gamepad">Game Mode: the pads turn into a gamepad<a href="https://whereq.github.io/blog/WhereQ-DOSBox#game-mode-the-pads-turn-into-a-gamepad" class="hash-link" aria-label="Direct link to Game Mode: the pads turn into a gamepad" title="Direct link to Game Mode: the pads turn into a gamepad" translate="no">​</a></h2>
-<p>With the pads showing, switch <strong>Caps Lock</strong> on (double-tap <strong>Shift</strong>) and type the code everybody already has in their fingers:</p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">↑ ↑ ↓ ↓ ← → ← → B A</span><br></div></code></pre></div></div>
-<p>The pads flip into a gamepad: an eight-way D-pad, a trackball, and Y, X, CTRL, ALT, SPACE and ENT. The code is matched on the <em>case</em> of the letters, so a lowercase <code>ba</code> just types <code>ba</code> into the DOS prompt.</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-game-mode-hybrid.png" alt="Game Mode in the Hybrid profile: the left pad carries the L-CLICK and R-CLICK mouse buttons above an eight-way D-pad and the ARROWS button, and the right pad carries Y, X, CTRL, ALT, the trackball, SPACE and ENT." width="900"></p>
-<p align="center"><sub>Game Mode. The letter pads are gone; a D-pad and a trackball take their
-place, in the same two bars.</sub></p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-game-mode-remap.png" alt="Game Mode with the remap screen open: an eight-way D-pad and an ARROWS button on the left, Y, X, ENT, USE, JUMP, FIRE and Fn on the right, remappable buttons outlined in gold." width="900"></p>
-<p align="center"><sub>Game Mode, with the remap screen open. The gold outline marks the buttons
-that can be remapped.</sub></p>
-<p>Long-press the gold profile button and pick <strong>Remap buttons…</strong>; the remap belongs to that one game and is remembered. The D-pad output cycles between <strong>ARROWS</strong>, <strong>NUMPAD</strong> and <strong>WASD</strong>, and the button carries the name of the mode you actually have. The same code on the D-pad (then <strong>X</strong>, <strong>Y</strong>) takes you back, and the Back button does it too.</p>
-<p>The gamepad sends the same SDL events the keyboard sends, so the guest cannot tell the two apart — no new input path for a 1994 game to learn.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="save-states-the-whole-machine">Save states: the whole machine<a href="https://whereq.github.io/blog/WhereQ-DOSBox#save-states-the-whole-machine" class="hash-link" aria-label="Direct link to Save states: the whole machine" title="Direct link to Save states: the whole machine" translate="no">​</a></h2>
-<p>Every game gets three slots. <strong>Save</strong> freezes the running machine — the CPU, the DOS memory, the video memory, the open DOS file handles, the hardware timers — and <strong>Load</strong> jumps back to that exact moment. A slot is a file on the phone, so it survives quitting the app and rebooting the phone.</p>
-<p>The sound chips are part of the machine too. The FM chip is snapshotted exactly — envelope, wave phase, LFO counter — so a note continues from the middle of its attack instead of starting over, and the PC speaker comes back silent. <strong>Resume</strong> restores the newest save state of the last game and names it: <em>Resume STARFALL · slot 1 · 5 min ago</em>.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="your-saves-outside-the-app">Your saves, outside the app<a href="https://whereq.github.io/blog/WhereQ-DOSBox#your-saves-outside-the-app" class="hash-link" aria-label="Direct link to Your saves, outside the app" title="Direct link to Your saves, outside the app" translate="no">​</a></h2>
-<p>A slot lives in the app's own storage, and Android deletes that when the app is uninstalled. Pick a folder on the phone — <strong>Config → Saves folder</strong>, or the offer after the first save — and every slot is mirrored there, gzipped, next to the game itself. A reinstall, a new phone, an app deleted by accident: they all come back, and the games are offered for restore by name.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-smaller-things">The smaller things<a href="https://whereq.github.io/blog/WhereQ-DOSBox#the-smaller-things" class="hash-link" aria-label="Direct link to The smaller things" title="Direct link to The smaller things" translate="no">​</a></h2>
-<p>There is exactly one setting today: the <strong>CPU core</strong>. <code>auto</code> is the default — the interpreter for real-mode programs, the recompiling (JIT) core for protected-mode ones; <code>normal</code>, <code>dynamic</code>, <code>simple</code> and <code>prefetch</code> are the alternatives, and <code>normal</code> is the fallback for old programs that misbehave on the recompiler.</p>
-<p>The <strong>licence travels with the app</strong>: the full GPL v2 text and the NOTICE are inside the APK, and the launcher's footer opens them, next to the source and the privacy policy.</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-licences.png" alt="The licence screen inside the app: WhereQ-DOSBox is free software, the GNU General Public License version 2, and the link to the complete source code." width="760"></p>
-<p align="center"><sub>The licence screen, inside the APK. The GPL v2 text, the NOTICE and the
-link to the source, all offline.</sub></p>
-<p>The <strong>Back button works</strong>. From Android 13 on the system stopped sending the back key to the app, and SDL's surface swallowed what did arrive, so the button did nothing at all. The app handles it itself now, and the presses walk out in order: the launcher, then Game Mode, then the keyboard panel, then the app. And every loadable segment of <code>libdosbox.so</code> is aligned for <strong>16 KB memory pages</strong>, so the library loads on the 64-bit devices that require them — Android 15 and newer.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="starfall-and-a-test-that-proves-the-sound">STARFALL, and a test that proves the sound<a href="https://whereq.github.io/blog/WhereQ-DOSBox#starfall-and-a-test-that-proves-the-sound" class="hash-link" aria-label="Direct link to STARFALL, and a test that proves the sound" title="Direct link to STARFALL, and a test that proves the sound" translate="no">​</a></h2>
-<p><code>examples/game-bundle</code> holds <strong>STARFALL</strong>: a 16-bit DOS arcade game in assembly, about 5 KB, one <code>.COM</code> file, no runtime. It exercises VGA graphics, the BIOS keyboard buffer and the PC speaker, so a new user can install a bundle, press <strong>Play</strong> and watch something run without finding a game first.</p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-game-starfall.png" alt="STARFALL running: a green ship and orange enemies on a star field under a SCORE, BEST and SHIPS line, with the two keyboard pads down the left and the right." width="900"></p>
-<p align="center"><sub>STARFALL in the emulator. The keys are the app's, not the game's.</sub></p>
-<p align="center"><img src="https://whereq.github.io/img/apps/whereq-dosbox-opl-test.png" alt="The OPL test bundle running in DOSBox: the text screen reports OPL test: one sustained tone on the FM chip. Save a state, wait, load it - the tone must not restart." width="900"></p>
-<p align="center"><sub>The OPL test, running. It holds one tone on the FM chip so that the exact
-sound snapshot can be proved.</sub></p>
-<p><code>examples/opl-test-bundle</code> is a test, not a game: it programs one sustained tone on the FM chip and waits for a key. That is how the exact sound restore is proved — the app writes one line to the log on every save and on every load, and the two have to be identical, two minutes of live chip time apart.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="where-the-project-stands">Where the project stands<a href="https://whereq.github.io/blog/WhereQ-DOSBox#where-the-project-stands" class="hash-link" aria-label="Direct link to Where the project stands" title="Direct link to Where the project stands" translate="no">​</a></h2>
-<p>The Android migration is finished, and the repository carries a tag that says so:</p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">milestone/android-migration-complete</span><br></div></code></pre></div></div>
-<p>The core builds for three ABIs, the app layer works, save states carry the whole machine with the sound chips included. What follows is <strong>maintenance</strong>: bug fixes and documentation, no new features.</p>
-<p>The ledger of every release — what each version changed and why — lives in <code>downloads/README.md</code> in the repository. The ones that shaped the app are written up here as stories: <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.7">DOSBox inside an APK</a>, <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.8">the whole machine in one file</a>, <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.9">the keyboard becomes a handheld console</a>, <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.12">the save that outlives the app</a> and <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-1.0.0.15">a console-style gamepad for your thumb</a>. The <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-Announcement">announcement</a> is where this started; the <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-User-Guide">user guide</a> is the step-by-step version, and the <a class="" href="https://whereq.github.io/blog/WhereQ-DOSBox-Interrupts">interrupt map</a> lists every INT the emulator answers.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="what-is-still-open">What is still open<a href="https://whereq.github.io/blog/WhereQ-DOSBox#what-is-still-open" class="hash-link" aria-label="Direct link to What is still open" title="Direct link to What is still open" translate="no">​</a></h2>
-<p><strong>Everything is verified on an emulator</strong> — API 37, x86_64. There is no real ARM64 run, no on-device benchmark, and no on-device check of the JIT's RWX code cache. That cache is the risk surface on a real phone: if the allocation were refused, DOSBox exits with <em>Allocating dynamic cache failed</em> instead of falling back, and the answer there is <code>core=normal</code>.</p>
-<p>The <strong>audio latency</strong> is not tuned yet — the block size and the prebuffer still carry the Emscripten build's numbers. There are <strong>no GLES2 scalers</strong>, so the picture relies on the CPU scalers. A bundle <strong>cannot be exported back out</strong>, and one shipping its own <code>dosbox.conf</code> cannot be run yet. There is <strong>no real gamepad</strong>: the tree references no <code>SDL_CONTROLLER*</code>, and DOSBox still uses the legacy <code>SDL_Joystick</code>. There is <strong>no IME and no non-ASCII text input</strong> — the keyboard emits key codes, not text.</p>
-<p><code>android:allowBackup</code> is still an open <strong>product decision</strong>: should the DOS files in the private directory be backed up? There is <strong>no R8/ProGuard shrinking</strong>, and no Play Store AAB from this repository.</p>
-<p>And some old DOS programs <strong>still do not survive a restore</strong> — the extender of Ultima VIII, for example — because the snapshot does not capture the DMA controller, the EMS/XMS handle tables and the PIC event queue yet. That is a limitation of the DOS internals, not of the app.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="get-it">Get it<a href="https://whereq.github.io/blog/WhereQ-DOSBox#get-it" class="hash-link" aria-label="Direct link to Get it" title="Direct link to Get it" translate="no">​</a></h2>
-<p>👉 <strong><a href="https://github.com/whereq/whereq-dosbox/releases" target="_blank" rel="noopener noreferrer" class="">github.com/whereq/whereq-dosbox/releases</a></strong></p>
-<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">whereq-dosbox-1.0.0.17.apk</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">size:   16 510 522 bytes (15.8 MB)</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">sha256: 796203db84f31e994c45a3965fe3919b5e7a030a5ad8e45e4a9eabbed3f4ac0a</span><br></div></code></pre></div></div>
-<p>Copy the APK to the phone, open it with the Files app, allow the install from unknown apps when Android asks, install, and open <strong>WhereQ-DOSBox</strong>. It is signed with the release key of the repository, so a later version replaces it in place.</p>
-<p>One warning for anyone building from source: without the release key the Gradle build falls back to the debug key, and that APK cannot be installed over a release-signed one — Android refuses it with <code>INSTALL_FAILED_UPDATE_INCOMPATIBLE</code>.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="the-repository-is-the-documentation">The repository is the documentation<a href="https://whereq.github.io/blog/WhereQ-DOSBox#the-repository-is-the-documentation" class="hash-link" aria-label="Direct link to The repository is the documentation" title="Direct link to The repository is the documentation" translate="no">​</a></h2>
-<p>This post is not the manual. The manual is the repository:</p>
-<ul>
-<li class="">the <a href="https://github.com/whereq/whereq-dosbox/blob/main/README.md" target="_blank" rel="noopener noreferrer" class="">README</a> — what the app is, and how the port touches the core;</li>
-<li class=""><a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/TECHNICAL-REFERENCE.md" target="_blank" rel="noopener noreferrer" class="">docs/TECHNICAL-REFERENCE.md</a> — the whole implementation in one document;</li>
-<li class=""><a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/USER-GUIDE.md" target="_blank" rel="noopener noreferrer" class="">docs/USER-GUIDE.md</a> — the guide for the phone's owner;</li>
-<li class=""><a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/INTERRUPTS.md" target="_blank" rel="noopener noreferrer" class="">docs/INTERRUPTS.md</a> — the interrupt map, every INT the emulator answers;</li>
-<li class=""><a href="https://github.com/whereq/whereq-dosbox/blob/main/docs/PRIVACY.md" target="_blank" rel="noopener noreferrer" class="">docs/PRIVACY.md</a> — the privacy policy, next to <code>COPYING</code> and <code>NOTICE</code>, where its whole history is public.</li>
-</ul>
-<p>The project is <strong>GPL-2.0</strong>, and the DOSBox core is embedded with its <code>AUTHORS</code>, <code>ChangeLog</code>, <code>COPYING</code> and per-file headers intact, as that licence requires.</p>
-<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="thank-you-dosbox">Thank you, DOSBox<a href="https://whereq.github.io/blog/WhereQ-DOSBox#thank-you-dosbox" class="hash-link" aria-label="Direct link to Thank you, DOSBox" title="Direct link to Thank you, DOSBox" translate="no">​</a></h2>
-<p>None of this is possible without the DOSBox project.</p>
-<p><strong>DOSBox</strong> was written by the <a href="https://www.dosbox.com/crew.php" target="_blank" rel="noopener noreferrer" class="">DOSBox Team</a> — a volunteer crew who took an operating system from 1994 and made it runnable on every machine the world has produced since, including the ones that did not exist yet. They kept it alive for three decades and gave it away to anyone who wanted it. WhereQ-DOSBox is a thin layer on top of their work; the originality, the craft and the generosity are entirely theirs.</p>
-<p>This port is built on <strong><a href="https://github.com/dreamlayers/em-dosbox" target="_blank" rel="noopener noreferrer" class="">Em-DOSBox</a></strong>, the Emscripten build of DOSBox r4305 by <a href="https://github.com/dreamlayers" target="_blank" rel="noopener noreferrer" class="">Boris Gjenero</a>, which grew out of <a href="https://github.com/CeRiAl" target="_blank" rel="noopener noreferrer" class="">Ismail Khatib's</a> first attempt to compile DOSBox with Emscripten, and rode on the Emscripten work of <a href="https://github.com/kripken/" target="_blank" rel="noopener noreferrer" class="">Alon Zakai</a>. <a href="https://github.com/libsdl-org/SDL" target="_blank" rel="noopener noreferrer" class="">SDL2</a> by Sam Lantinga carries the window, the audio and the touch input.</p>
-<p><strong>DOSBox is a trademark of the DOSBox project</strong>; this port is not affiliated with or endorsed by the DOSBox team.</p>
-<hr>
-<p><em>A phone in your pocket can open a DOS prompt. That is the whole idea, and it took longer than it should have.</em></p>]]></content:encoded>
-            <category>dosbox</category>
-            <category>android</category>
-            <category>emulator</category>
-            <category>retro</category>
-            <category>open-source</category>
-            <category>whereq</category>
-            <category>release</category>
-            <category>save-states</category>
-            <category>game-mode</category>
-            <category>gamepad</category>
-            <category>privacy</category>
         </item>
     </channel>
 </rss>
