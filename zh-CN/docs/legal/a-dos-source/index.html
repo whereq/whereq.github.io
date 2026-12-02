@@ -13,7 +13,7 @@
 
 
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.13.24/dist/katex.min.css" integrity="sha384-odtC+0UGzzFL/6PNoE8rX/SPcQDXBJ+uRepguP4QkPCm2LBxH3FA3y+fKSiJ+AmM" crossorigin="anonymous"><link rel="stylesheet" href="/zh-CN/assets/css/styles.2c350096.css">
-<script src="/zh-CN/assets/js/runtime~main.9f5b9a79.js" defer="defer"></script>
+<script src="/zh-CN/assets/js/runtime~main.0d92a992.js" defer="defer"></script>
 <script src="/zh-CN/assets/js/main.696a5f46.js" defer="defer"></script>
 </head>
 <body>
@@ -63,12 +63,12 @@ well. The complete source of each build is published below.</li>
 
 
 
-<table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>1.0.0.0 (<code>versionCode</code> 1000000)</td></tr><tr><td>Source</td><td><a href="/zh-CN/assets/files/a-dos-1.0.0.0-source.tar-3f4ed549198e23b19230ef92b33066d3.gz" target="_blank" class=""><code>a-dos-1.0.0.0-source.tar.gz</code></a> — the complete source of this build</td></tr><tr><td>Source commit</td><td><code>80abbd9</code> — the commit the archive is taken from</td></tr><tr><td>Licence</td><td>GNU General Public License, version 2</td></tr><tr><td>SHA-256</td><td><code>2a013e458ca25b5f67490a8fac2a1114ed245f7b6ef5a5da158a35b2d1c6f6af</code></td></tr></tbody></table>
+<table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>1.0.0.0 (<code>versionCode</code> 1000000)</td></tr><tr><td>Source</td><td><a href="/zh-CN/assets/files/a-dos-1.0.0.0-source.tar-1fc44f7b16499d046ed6e09e00473d9a.gz" target="_blank" class=""><code>a-dos-1.0.0.0-source.tar.gz</code></a> — the complete source of this build</td></tr><tr><td>Source commit</td><td><code>79e15f1</code> — the commit the archive is taken from</td></tr><tr><td>Licence</td><td>GNU General Public License, version 2</td></tr><tr><td>SHA-256</td><td><code>dea45295125a765225289f4b6922432be1f4dfb72297ce0bb46af8642b7bad80</code></td></tr></tbody></table>
 <p>Verify it before you build it:</p>
-<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token function" style="color:rgb(220, 220, 170)">curl</span><span class="token plain"> </span><span class="token parameter variable" style="color:rgb(156, 220, 254)">-LO</span><span class="token plain"> https://whereq.github.io/downloads/a-dos-1.0.0.0-source.tar.gz</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">sha256sum a-dos-1.0.0.0-source.tar.gz</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain"></span><span class="token comment" style="color:rgb(106, 153, 85)"># 2a013e458ca25b5f67490a8fac2a1114ed245f7b6ef5a5da158a35b2d1c6f6af</span><br></div></code></pre></div></div>
+<div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token function" style="color:rgb(220, 220, 170)">curl</span><span class="token plain"> </span><span class="token parameter variable" style="color:rgb(156, 220, 254)">-LO</span><span class="token plain"> https://whereq.github.io/downloads/a-dos-1.0.0.0-source.tar.gz</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">sha256sum a-dos-1.0.0.0-source.tar.gz</span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain"></span><span class="token comment" style="color:rgb(106, 153, 85)"># dea45295125a765225289f4b6922432be1f4dfb72297ce0bb46af8642b7bad80</span><br></div></code></pre></div></div>
 <p>The archive is the tree of the release commit plus a <code>SOURCE-RELEASE.md</code>
 that names the version, the commit and the build. The shipped build was
-made from <code>80abbd9</code> — the commit the archive is taken from, so the
+made from <code>79e15f1</code> — the commit the archive is taken from, so the
 archive is the exact source of the binary. It holds the DOSBox core with
 its per-file copyright and licence headers intact, the Android
 application, the NDK/CMake build of the native library, the desktop Linux
@@ -140,6 +140,17 @@ the trade in full.</p>
 <p><strong>The release build cannot sign itself.</strong> <code>bin/build.sh apk --release</code> now
 fails with an actionable message when no release keystore is configured,
 instead of quietly signing with the debug key.</p>
+<p><strong>A save made in Game Mode says so out loud.</strong> The launcher&#x27;s status line is
+not on screen while the gamepad is, so a save made from there had no feedback
+at all: the machine state was written and nothing said so. The result comes as
+a toast over the game now, so the player learns which slot was written without
+leaving the game.</p>
+<p><strong>The build has one home for the packaged app.</strong> The Gradle tree is the single
+source of truth for the APK and the App Bundle
+(<code>android/app/build/outputs/</code>), the native tree holds the C/C++ output
+(<code>build/</code>), and the signing material lives in <code>keys/</code> — outside the build tree,
+so a clean can never delete a signing key. <code>docs/BUILD-LAYOUT.md</code> in the
+archive is the map.</p>
 <h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="building-it">Building it<a href="#building-it" class="hash-link" aria-label="Building it的直接链接" title="Building it的直接链接" translate="no">​</a></h2>
 <div class="language-sh codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#9CDCFE;--prism-background-color:#1E1E1E"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-sh codeBlock_bY9V thin-scrollbar" style="color:#9CDCFE;background-color:#1E1E1E"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#9CDCFE"><span class="token plain">./bin/build.sh bootstrap            </span><span class="token comment" style="color:rgb(106, 153, 85)"># fetch SDL2 and build the toolchain</span><span class="token plain"></span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">./bin/build.sh android </span><span class="token parameter variable" style="color:rgb(156, 220, 254)">--abis</span><span class="token plain"> </span><span class="token string" style="color:rgb(206, 145, 120)">&quot;arm64-v8a armeabi-v7a x86_64&quot;</span><span class="token plain"></span><br></div><div class="token-line" style="color:#9CDCFE"><span class="token plain">./bin/build.sh apk </span><span class="token parameter variable" style="color:rgb(156, 220, 254)">--release</span><span class="token plain">        </span><span class="token comment" style="color:rgb(106, 153, 85)"># the signed APK</span><br></div></code></pre></div></div>
 <p><code>BUILDING.md</code> and <code>bin/build.sh doctor</code> say what is missing.</p>
